@@ -7,7 +7,7 @@ const memory = new Map();
 const localStorage = {getItem:key=>memory.get(key)??null,setItem:(key,value)=>memory.set(key,String(value)),removeItem:key=>memory.delete(key)};
 const app={innerHTML:'',addEventListener(){}};
 const toast={textContent:'',className:''};
-const form={addEventListener(){}};
+const form={addEventListener(){},focus(){}};
 const document={querySelector:selector=>selector==='#app'?app:selector==='#toast'?toast:form,createElement:()=>({click(){},set href(v){},set download(v){}})};
 const context={
   console,crypto:webcrypto,document,localStorage,window:{localStorage,crypto:webcrypto},navigator:{},location:{protocol:'http:'},
@@ -17,7 +17,7 @@ const context={
 };
 vm.createContext(context);
 const source=fs.readFileSync('app.js','utf8')+`\n;globalThis.__test={set:(s,k,salt)=>{state=s;vaultKey=k;vaultSalt=salt;},defaultState,deriveKey,encryptState,decryptEnvelope,render,setDoseStatus,undoDose,getState:()=>state,getHTML:()=>app.innerHTML};`;
-vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;`,context);
+vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;globalThis.__test.openModal=openModal;globalThis.__test.setRecordsSection=(v)=>recordsSection=v;globalThis.__test.setRecordsMode=(v)=>recordsMode=v;globalThis.__test.reconcileMissedDoses=reconcileMissedDoses;globalThis.__test.performanceSummary=performanceSummary;`,context);
 
 (async()=>{
   const secret='qa-only-passphrase';
@@ -88,9 +88,27 @@ vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__te
   assert.match(app.innerHTML,/Today’s schedule/);
   context.__test.quickAdd();
   assert.match(app.innerHTML,/quick-sheet-grid/);
+  context.__test.setTab('records');context.__test.setRecordsSection('vitals');context.__test.setRecordsMode('month');context.__test.render();
+  assert.match(app.innerHTML,/data-record-mode/,'records expose daily, monthly and yearly filters');
+  assert.match(app.innerHTML,/type="month" data-record-month/,'monthly records can be selected by month and year');
+  context.__test.openModal('reading');
+  assert.match(app.innerHTML,/datetime-local" value="\d{4}-\d\d-\d\dT\d\d:\d\d" required/,'reading form defaults date/time and requires a valid timestamp');
+  context.__test.openModal('document');
+  assert.match(app.innerHTML,/accept="\.pdf,\.jpg,\.jpeg,\.png/,'report picker accepts files rather than directories');
+  assert.match(app.innerHTML,/Doctor’s instructions/,'report form captures clinician guidance');
+  context.__test.getState().documents.push({id:'doc-qa',profileId,title:'QA report',category:'Other',date:'2026-12-02',doctor:'Clinic',description:'Review result',instructions:'Follow up in one month',fileName:'report.pdf',fileData:'data:application/pdf;base64,AA=='});
+  context.__test.setRecordsSection('reports');context.__test.render();
+  assert.match(app.innerHTML,/Review result/,'report list displays clinician description');
+  assert.match(app.innerHTML,/Follow up in one month/,'report list displays clinician instructions');
+  const missedMedicine={id:'med-missed',profileId,name:'Missed QA medicine',dose:'1 tablet',times:['00:00'],quantity:'2',frequency:'Daily',startDate:new Date().toISOString().slice(0,10),archived:false};
+  context.__test.getState().medicines.push(missedMedicine);
+  context.__test.reconcileMissedDoses();
+  assert.ok(context.__test.getState().doses.some(d=>d.medId==='med-missed'&&d.status==='missed'),'overdue scheduled doses are recorded as missed');
+  assert.equal(typeof context.__test.performanceSummary().pct,'number','dashboard performance summary calculates a percentage');
   console.log('PASS: AES-GCM vault round-trip and wrong-passphrase rejection');
   console.log('PASS: dose taken/skip/later actions, stock decrement, and undo');
   console.log('PASS: welcome, email entry, theme settings, and dashboard render smoke checks');
   console.log('PASS: family overview, vaccination, growth, doctor summary, medicine list, and quick-add render checks');
+  console.log('PASS: record period selectors, dated readings, report file choices, clinician notes, missed-dose tracking, and adherence percentage');
   console.log('PASS: optional religion selection is available during profile setup and saved on the profile');
 })().catch(error=>{console.error(error);process.exitCode=1;});
