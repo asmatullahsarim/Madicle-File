@@ -5,7 +5,8 @@ const { webcrypto } = require('node:crypto');
 
 const memory = new Map();
 const localStorage = {getItem:key=>memory.get(key)??null,setItem:(key,value)=>memory.set(key,String(value)),removeItem:key=>memory.delete(key)};
-const app={innerHTML:'',addEventListener(){}};
+const listeners={};
+const app={innerHTML:'',addEventListener(type,handler){listeners[type]=handler;}};
 const toast={textContent:'',className:''};
 const form={addEventListener(){},focus(){}};
 const document={querySelector:selector=>selector==='#app'?app:selector==='#toast'?toast:form,createElement:()=>({click(){},set href(v){},set download(v){}})};
@@ -24,7 +25,7 @@ const workerSource=fs.readFileSync('service-worker.js','utf8');
 assert.match(indexSource,/name="viewport" content="[^"]*width=device-width[^"]*interactive-widget=resizes-content/,'mobile viewport tracks device width and keyboard resizing');
 assert.match(styleSource,/min-height:100dvh/,'app uses the current device viewport height');
 assert.match(styleSource,/max-height:calc\(100dvh - env\(safe-area-inset-top\)\)/,'mobile modal fits the keyboard-adjusted screen height');
-assert.match(workerSource,/sehatguard-shell-v3/,'new APK forces an updated offline app shell into cache');
+assert.match(workerSource,/sehatguard-shell-v4/,'new APK forces an updated offline app shell into cache');
 assert.match(source,/window\.matchMedia\?\.\('\(min-width: 761px\) and \(pointer: fine\)'\)/,'mobile forms do not auto-open the keyboard on modal launch');
 vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;globalThis.__test.openModal=openModal;globalThis.__test.submitModal=submitModal;globalThis.__test.setRecordsSection=(v)=>recordsSection=v;globalThis.__test.setRecordsMode=(v)=>recordsMode=v;globalThis.__test.reconcileMissedDoses=reconcileMissedDoses;globalThis.__test.performanceSummary=performanceSummary;`,context);
 
@@ -102,6 +103,14 @@ vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__te
   assert.match(app.innerHTML,/type="month" data-record-month/,'monthly records can be selected by month and year');
   context.__test.openModal('reading');
   assert.match(app.innerHTML,/datetime-local" value="\d{4}-\d\d-\d\dT\d\d:\d\d" required/,'reading form defaults date/time and requires a valid timestamp');
+  const backdrop={classList:{contains:name=>name==='modal-backdrop'}};
+  const field={closest:selector=>selector==='[data-close]'?backdrop:null};
+  await listeners.click({target:field});
+  assert.match(app.innerHTML,/id="data-form"/,'tapping a field or Save inside a dialog must not dismiss it');
+  backdrop.closest=selector=>selector==='[data-close]'?backdrop:null;
+  await listeners.click({target:backdrop});
+  assert.doesNotMatch(app.innerHTML,/id="data-form"/,'tapping the backdrop dismisses the dialog');
+  context.__test.openModal('reading');
   const readingTime=new Date().toISOString().slice(0,16);
   await context.__test.submitModal({dataset:{kind:'reading'},values:{type:'Blood sugar',value:'120',unit:'mg/dL',readingTime}});
   assert.equal(context.__test.getState().readings.at(-1).value,'120','reading submit persists a typed value');
