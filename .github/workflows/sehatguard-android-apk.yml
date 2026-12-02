@@ -48,6 +48,9 @@ jobs:
       - name: Generate Capacitor Android project
         run: npx cap add android
 
+      - name: Add Android screen lock integration
+        run: cp native/MainActivity.java android/app/src/main/java/com/sehatguard/familyhealth/MainActivity.java
+
       - name: Sync app assets
         run: npx cap sync android
 
