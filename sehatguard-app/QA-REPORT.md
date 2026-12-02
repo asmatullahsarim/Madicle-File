@@ -3,21 +3,24 @@
 ## Checks run
 
 - `node --check app.js` — passed.
-- `node qa.cjs` — passed: AES-GCM vault round trip, ciphertext privacy check, wrong-passphrase rejection, medicine dose actions, stock decrement and undo, welcome and email entry, optional religion selection, themes, dashboard, family overview, vaccine records, growth records, doctor summary, medicines list and quick-add sheet rendering.
-- Android debug APK build — configured in GitHub Actions; CI build result is pending.
-- Device install/interaction QA — not run in this workspace.
-- Live OAuth login — not run; no Google/Firebase OAuth client configuration is connected.
+- `node --check qa.cjs` — passed.
+- `node qa.cjs` — passed: encrypted vault round trip and wrong-passphrase rejection; medicine actions and stock undo; dashboard and family modules; month/day/year record filters; reading date/time defaults; report file type picker and in-app attachment preview structure; doctor description/instructions; overdue dose reconciliation; and weekly medicine adherence percentage rendering.
+- Android APK build — will run from GitHub Actions after these changes are pushed.
+- Physical Android file-picker and install QA — not run in this workspace.
+- Live OAuth login — not run; Google/Firebase OAuth configuration is not connected.
 
-## Scope verified
+## Implemented behavior checked
 
-The responsive browser prototype includes local encrypted storage, family profiles, optional religion selection, expanded medicine records, dose tracking, vitals, reports, visits, family emergency and care modules, appearance settings, encrypted backup, and printable doctor summaries.
+The dashboard records overdue scheduled doses as missed, shows a missed-dose notice, and charts the past seven days of scheduled doses marked taken. Vitals records can be filtered by day, month, or year; month view lists dates with readings and opens a selected day's details. Reading and appointment forms prefill dates, and reading submission validates date/time.
+
+Report entry supports PDF/JPG/PNG files up to 700 KB, displays the selected filename, stores the attachment in the encrypted local vault, previews it inside the app, and saves clinician name, description, and instructions alongside the report. The doctor summary includes those report notes.
+
+The app has a back control on subviews and a navigation history for returning to the previous app task. Dashboard layout and chart sizing adjust for phone widths. Language can follow the device setting or be selected as English or Roman Urdu; the interface currently has full text packs for those two languages only, while dates and number formatting follow device locale.
 
 ## Release limits
 
-- The Android wrapper uses a WebView and local encrypted browser storage; it does not yet use Android Keystore/Room.
-- The CI APK is debug-signed for testing; Play Store publishing requires a secured release keystore and release QA.
-- Email access is local to this device; Google sign-in is a UI option until an OAuth provider is configured.
-- Browser reminders do not replace native scheduled alarms.
-- Urdu-script RTL, individual profile locks, Android Keystore/Room storage, caregiver sharing permissions and Drive backup are not implemented.
-- Vaccine details should follow the clinic or health worker's schedule. Growth records are not interpreted or diagnosed.
-- Keep another secure copy of health records; this preview is not a clinical decision tool.
+- Android wrapper uses a WebView and local encrypted browser storage; it does not yet use Android Keystore/Room.
+- Attachments are limited to 700 KB each to keep the encrypted local vault within browser storage limits.
+- Physical device QA is still needed for Android's document chooser and file open behavior.
+- Debug APKs are for testing; Play Store publishing needs a private release keystore and release build.
+- Google sign-in needs OAuth provider configuration; the current Google sign-in control is not authenticated.
