@@ -417,13 +417,13 @@ function render() {
   localizeAppMarkup();
 }
 function pushNavigation() {
-  const next={currentTab,familySection,recordsSection,selectedMedicineId};
+  const next={currentTab,familySection,recordsSection,selectedMedicineId,recordsMode,recordsMonth,recordsDay,recordsYear};
   if(JSON.stringify(navigationHistory.at(-1)||{})!==JSON.stringify(next)) navigationHistory.push(next);
   if(navigationHistory.length>20) navigationHistory.shift();
 }
 function goBack(fallback='today') {
   const previous=navigationHistory.pop();
-  if(previous) { currentTab=previous.currentTab;familySection=previous.familySection;recordsSection=previous.recordsSection;selectedMedicineId=previous.selectedMedicineId; }
+  if(previous) { currentTab=previous.currentTab;familySection=previous.familySection;recordsSection=previous.recordsSection;selectedMedicineId=previous.selectedMedicineId;recordsMode=previous.recordsMode;recordsMonth=previous.recordsMonth;recordsDay=previous.recordsDay;recordsYear=previous.recordsYear; }
   else { currentTab=fallback;familySection='';recordsSection='vitals';selectedMedicineId=''; }
   modal=null;render();
 }
@@ -569,12 +569,18 @@ app.addEventListener('click',async e=>{
   const tab=e.target.closest('[data-tab]'); if(tab){pushNavigation();currentTab=tab.dataset.tab;familySection='';selectedMedicineId='';modal=null;render();return;}
   const familyView=e.target.closest('[data-family-view]'); if(familyView){pushNavigation();currentTab='family';familySection=familyView.dataset.familyView;modal=null;render();return;}
   const recordSection=e.target.closest('[data-record-section]'); if(recordSection){pushNavigation();recordsSection=recordSection.dataset.recordSection;render();return;}
-  const dayButton=e.target.closest('[data-record-day-select]'); if(dayButton){recordsDay=dayButton.dataset.recordDaySelect;recordsMode='daily';render();return;}
+  const dayButton=e.target.closest('[data-record-day-select]'); if(dayButton){pushNavigation();recordsDay=dayButton.dataset.recordDaySelect;recordsMode='daily';render();return;}
   const medFilter=e.target.closest('[data-med-filter]'); if(medFilter){medicineFilter=medFilter.dataset.medFilter;selectedMedicineId='';render();return;}
   const medDetail=e.target.closest('[data-med-detail]'); if(medDetail){pushNavigation();selectedMedicineId=medDetail.dataset.medDetail;render();return;}
   const quickModal=e.target.closest('[data-quick-modal]'); if(quickModal){openModal(quickModal.dataset.quickModal);return;}
   const modalButton=e.target.closest('[data-modal]'); if(modalButton){openModal(modalButton.dataset.modal);return;}
-  const close=e.target.closest('[data-close]'); if(close&&close.classList.contains('modal-backdrop')||close&&close.dataset.close!==undefined){modal=null;render();return;}
+  const close=e.target.closest('[data-close]');
+  // Only the backdrop itself or an explicit close button dismisses a dialog.
+  if(close && (close === e.target || !close.classList.contains('modal-backdrop'))) {
+    modal=null;
+    render();
+    return;
+  }
   const action=e.target.closest('[data-action]'); if(!action)return;
   if(action.dataset.action==='quick-add') return openQuickSheet();
   if(action.dataset.action==='search'){currentTab='family';familySection='search';searchQuery='';render();return;}
