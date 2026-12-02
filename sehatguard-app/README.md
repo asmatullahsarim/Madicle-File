@@ -34,6 +34,7 @@ The GitHub Actions workflow at `.github/workflows/sehatguard-android-apk.yml` bu
 - Local email profile setup and device-local vault unlock
 - Five saved appearance themes: Mint Care, Ocean Blue, Lavender, Soft Rose and Night
 - Responsive phone layout and offline shell caching
+- Mobile keyboard-aware forms with thumb-size submit controls; app shell cache is versioned so APK updates replace previously cached screens
 
 ## Production and platform limits
 

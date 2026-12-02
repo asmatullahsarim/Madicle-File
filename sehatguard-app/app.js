@@ -446,7 +446,12 @@ function openModal(kind) {
   };
   const config=configs[kind]; if(!config)return;
   modal=`<div class="modal-backdrop" data-close><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><h2 id="modal-title">${config.title}</h2><button class="icon-button" type="button" data-close aria-label="Close dialog">×</button></header><form class="form" id="data-form" data-kind="${kind}">${config.body}<div class="form-actions"><button type="button" class="secondary-button" data-close>${t('cancel')}</button><button type="submit" class="primary-button">${t('save')}</button></div></form></section></div>`;
-  render(); document.querySelector('#data-form input, #data-form select, #data-form textarea')?.focus();
+  render();
+  // Avoid raising the Android keyboard over the newly opened sheet; keep desktop
+  // keyboard navigation convenient without forcing focus on touch devices.
+  if(window.matchMedia?.('(min-width: 761px) and (pointer: fine)').matches) {
+    document.querySelector('#data-form input, #data-form select, #data-form textarea')?.focus({preventScroll:true});
+  }
 }
 function openQuickSheet(){modal=`<div class="modal-backdrop quick-sheet" data-close><section class="modal" role="dialog" aria-modal="true" aria-labelledby="quick-title"><header class="modal-head"><div><h2 id="quick-title">Kya jorein?</h2><p class="card-sub">Aapki family ke liye naya record</p></div><button class="icon-button" data-close aria-label="Close">×</button></header><div class="quick-sheet-grid">${[['reading','Reading','↗'],['medicine','Dawai','＋'],['document','Report','▤'],['appointment','Visit','▦'],['symptom','Symptom','♡'],['water','Paani','◌']].map(([id,label,icon])=>`<button class="quick-sheet-item" data-quick-modal="${id}"><span>${icon}</span>${label}</button>`).join('')}</div></section></div>`;render();}
 async function submitModal(form) {

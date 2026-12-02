@@ -18,6 +18,14 @@ const context={
 };
 vm.createContext(context);
 const source=fs.readFileSync('app.js','utf8')+`\n;globalThis.__test={set:(s,k,salt)=>{state=s;vaultKey=k;vaultSalt=salt;},defaultState,deriveKey,encryptState,decryptEnvelope,render,setDoseStatus,undoDose,getState:()=>state,getHTML:()=>app.innerHTML};`;
+const indexSource=fs.readFileSync('index.html','utf8');
+const styleSource=fs.readFileSync('styles.css','utf8');
+const workerSource=fs.readFileSync('service-worker.js','utf8');
+assert.match(indexSource,/name="viewport" content="[^"]*width=device-width[^"]*interactive-widget=resizes-content/,'mobile viewport tracks device width and keyboard resizing');
+assert.match(styleSource,/min-height:100dvh/,'app uses the current device viewport height');
+assert.match(styleSource,/max-height:calc\(100dvh - env\(safe-area-inset-top\)\)/,'mobile modal fits the keyboard-adjusted screen height');
+assert.match(workerSource,/sehatguard-shell-v3/,'new APK forces an updated offline app shell into cache');
+assert.match(source,/window\.matchMedia\?\.\('\(min-width: 761px\) and \(pointer: fine\)'\)/,'mobile forms do not auto-open the keyboard on modal launch');
 vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;globalThis.__test.openModal=openModal;globalThis.__test.submitModal=submitModal;globalThis.__test.setRecordsSection=(v)=>recordsSection=v;globalThis.__test.setRecordsMode=(v)=>recordsMode=v;globalThis.__test.reconcileMissedDoses=reconcileMissedDoses;globalThis.__test.performanceSummary=performanceSummary;`,context);
 
 (async()=>{
@@ -117,4 +125,5 @@ vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__te
   console.log('PASS: family overview, vaccination, growth, doctor summary, medicine list, and quick-add render checks');
   console.log('PASS: record period selectors, dated readings, report file choices, clinician notes, missed-dose tracking, and adherence percentage');
   console.log('PASS: optional religion selection is available during profile setup and saved on the profile');
+  console.log('PASS: device-width viewport, keyboard-aware forms, and offline shell cache refresh');
 })().catch(error=>{console.error(error);process.exitCode=1;});
