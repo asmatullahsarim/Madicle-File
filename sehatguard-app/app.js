@@ -1,0 +1,460 @@
+/* SehatGuard offline-first prototype. Sensitive records stay in one AES-GCM encrypted local vault. */
+const DB_KEY = 'sehatguard.encrypted.v1';
+const app = document.querySelector('#app');
+const toastNode = document.querySelector('#toast');
+let vaultKey = null;
+let vaultSalt = null;
+let passphrase = '';
+let state = null;
+let currentTab = 'today';
+let familySection = '';
+let recordsSection = 'vitals';
+let selectedMedicineId = '';
+let searchQuery = '';
+let medicineFilter = 'active';
+let modal = null;
+let toastTimer;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const copy = {
+  en: {
+    today: 'Today', medicines: 'Medicines', records: 'Records', family: 'Family',
+    greeting: 'Your family care, together', profile: 'Active profile', next: 'Next medicines',
+    quick: 'Quick actions', quickSub: 'Keep today’s care up to date', reading: 'Add a reading',
+    medicine: 'Add medicine', appointment: 'Add appointment', record: 'Save a record',
+    recent: 'Recent readings', noDose: 'No medicines due yet', noReading: 'No readings yet',
+    noMed: 'No medicines added', addFirst: 'Add your first item to get started.',
+    privacy: 'Private by design', privacyText: 'Your health records are encrypted on this device. No account or server is used.',
+    secure: 'Encrypted local vault', language: 'Language', export: 'Encrypted backup', import: 'Restore backup',
+    newMember: 'Add family member', change: 'Switch profile', settings: 'Family settings',
+    save: 'Save', cancel: 'Cancel', markTaken: 'Taken', taken: 'Taken', snooze: 'Later',
+    print: 'Doctor summary', appName: 'SehatGuard', all: 'All records',
+  },
+  ur: {
+    today: 'Aaj', medicines: 'Dawaiyan', records: 'Records', family: 'Family',
+    greeting: 'Ghar ki sehat, ek jagah', profile: 'Maujooda profile', next: 'Agli dawaiyan',
+    quick: 'Jaldi kaam', quickSub: 'Aaj ki dekh bhaal update karein', reading: 'Reading likhein',
+    medicine: 'Dawai add karein', appointment: 'Appointment add karein', record: 'Record sambhalein',
+    recent: 'Haal ki readings', noDose: 'Abhi koi dawai due nahi', noReading: 'Abhi readings nahi',
+    noMed: 'Abhi dawaiyan add nahi ki', addFirst: 'Shuru karne ke liye pehli cheez add karein.',
+    privacy: 'Privacy pehle', privacyText: 'Health records is device par encrypted hain. Account ya server nahi chahiye.',
+    secure: 'Encrypted local vault', language: 'Zuban', export: 'Encrypted backup', import: 'Backup restore',
+    newMember: 'Family member add karein', change: 'Profile badlein', settings: 'Family settings',
+    save: 'Save karein', cancel: 'Wapas', markTaken: 'Le li', taken: 'Le li', snooze: 'Baad mein',
+    print: 'Doctor summary', appName: 'SehatGuard', all: 'Tamam records',
+  },
+};
+const t = key => (copy[state?.settings?.lang || 'en'][key] || copy.en[key] || key);
+function storedEnvelope() { try { return JSON.parse(localStorage.getItem(DB_KEY)||'null'); } catch { return null; } }
+const uid = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const active = () => state?.profiles?.find(p => p.id === state.activeProfileId) || state?.profiles?.[0];
+function religionOptions(selected='') {
+  const choices=['Islam','Christianity','Hinduism','Sikhism','Buddhism','Judaism','Other'];
+  return `<option value="">Prefer not to say / not selected</option>${choices.map(x=>`<option value="${x}" ${selected===x?'selected':''}>${x}</option>`).join('')}`;
+}
+const localDate = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtTime = value => {
+  if (!value) return '';
+  const [h,m] = value.split(':').map(Number);
+  return new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(new Date(2000,0,1,h,m));
+};
+const todayDoses = () => (state?.medicines || []).filter(m => m.profileId === active()?.id && !m.archived)
+  .flatMap(m => (m.times || []).map(time => ({medicine:m,time,action:findDose(m.id,time)})))
+  .sort((a,b)=>a.time.localeCompare(b.time));
+const findDose = (medId,time) => state.doses.find(d => d.profileId === active()?.id && d.medId === medId && d.date === localDate() && d.time === time);
+function toast(message) {
+  toastNode.textContent = message;
+  toastNode.className = 'toast show';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>toastNode.className='toast',2800);
+}
+function toBase64(bytes) {
+  let binary=''; for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+function fromBase64(value) {
+  const binary=atob(value); const bytes=new Uint8Array(binary.length);
+  for (let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+  return bytes;
+}
+async function deriveKey(secret,salt) {
+  const material = await crypto.subtle.importKey('raw',encoder.encode(secret),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:210000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function encryptState() {
+  if (!state || !vaultKey || !vaultSalt) return;
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv},vaultKey,encoder.encode(JSON.stringify(state)));
+  localStorage.setItem(DB_KEY,JSON.stringify({version:1,salt:toBase64(vaultSalt),iv:toBase64(iv),ciphertext:toBase64(new Uint8Array(ciphertext))}));
+}
+let saveQueue=Promise.resolve();
+function saveState() {
+  saveQueue=saveQueue.then(encryptState).catch(error=>{ console.error(error); toast('Save nahi ho saka. Storage space check karein.'); });
+  return saveQueue;
+}
+async function decryptEnvelope(envelope,secret) {
+  const salt=fromBase64(envelope.salt);
+  const key=await deriveKey(secret,salt);
+  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64(envelope.iv)},key,fromBase64(envelope.ciphertext));
+  return {state:JSON.parse(decoder.decode(clear)),key,salt};
+}
+function defaultState(profileName,relation,religion='') {
+  const id=uid();
+  return {
+    profiles:[{id,name:profileName,relation:relation||'Self',religion:religion||'',createdAt:new Date().toISOString(),bloodGroup:'',allergies:'',conditions:'',emergencyContacts:[]}],
+    activeProfileId:id, medicines:[], doses:[], readings:[], appointments:[], documents:[], vaccines:[],growth:[],expenses:[],privateItems:[],careNotes:[],symptoms:[],water:[],
+    settings:{lang:'en',simpleMode:false,quietHours:false},
+  };
+}
+function welcomeView(existing) {
+  app.innerHTML=`<section class="welcome-screen"><div class="welcome-card">
+    <div class="welcome-brand"><div class="brand-mark">+</div><div><h1>SehatGuard</h1><p>Family health, kept private</p></div></div>
+    <div class="welcome-copy"><p class="eyebrow">Your family’s health, in one place</p><h2>Care starts with a simple record.</h2><p>Keep medicines, readings and important files together on this device.</p></div>
+    <div class="auth-options">
+      <button class="primary-button auth-button" data-auth="email">Continue with email</button>
+      <button class="google-button auth-button" data-auth="google"><span class="google-mark" aria-hidden="true">G</span>Continue with Google</button>
+      <div class="auth-divider"><span>or</span></div>
+      <button class="guest-button auth-button" data-auth="guest">Continue as guest</button>
+    </div>
+    <p class="privacy-hint"><span aria-hidden="true">🔒</span> Your health data stays encrypted on this device in this preview.</p>
+    ${existing?'<p class="existing-vault-note">This device already has a vault. Choose guest or email to unlock it.</p>':''}
+  </div></section>`;
+}
+function onboardingView(existing, mode='guest') {
+  const emailMode=mode==='email';
+  app.innerHTML=`<section class="lock-screen"><div class="lock-card">
+    <div class="brand"><div class="brand-mark">+</div><div><h1>SehatGuard</h1><p>Family health, kept private</p></div></div>
+    <button class="back-link" type="button" data-auth="back">← Back to sign-in options</button>
+    <h2 style="margin:18px 0 6px">${existing?'Unlock your health vault':emailMode?'Create your email profile':'Create your guest profile'}</h2>
+    <p>${existing?(emailMode?'Enter the email and vault password saved on this device.':'Enter the passphrase you chose on this device.'):emailMode?'Your email is saved only inside this device’s encrypted vault. This preview does not use a remote account server.':'Continue without an account. Your private vault will stay on this device.'}</p>
+    <form id="vault-form" class="form">
+      ${emailMode?`<div class="field full"><label for="email">Email address</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="120" placeholder="you@example.com" /></div>`:''}
+      ${existing?'':`<div class="field full"><label for="owner">Your name</label><input id="owner" name="owner" required autocomplete="name" maxlength="50" placeholder="For example, Ammi" /></div>
+      <div class="field"><label for="religion">Religion (optional)</label><select name="religion" id="religion"><option value="">Prefer not to say / not selected</option><option>Islam</option><option>Christianity</option><option>Hinduism</option><option>Sikhism</option><option>Buddhism</option><option>Judaism</option><option>Other</option></select></div>
+      <div class="field"><label for="relation">Profile type</label><select name="relation" id="relation"><option>Self</option><option>Parent</option><option>Child</option><option>Caregiver</option><option>Other</option></select></div>`}
+      <div class="field ${existing||emailMode?'full':''}"><label for="secret">${emailMode?'Password / vault passphrase':'Vault passphrase'}</label><input id="secret" name="secret" type="password" minlength="8" required autocomplete="${existing?'current-password':'new-password'}" placeholder="At least 8 characters" /></div>
+      ${existing?'':`<div class="field"><label for="confirm">Confirm passphrase</label><input id="confirm" name="confirm" type="password" minlength="8" required autocomplete="new-password" /></div>`}
+      <div class="field full"><p class="modal-note">${emailMode?'Email sign-in here is local to this device; Google sign-in and remote account sync are not connected yet. ':'This app stores and organizes records. '}It does not diagnose illness or recommend medicines or doses. If you forget the passphrase, this vault cannot be recovered.</p></div>
+      <div class="form-actions"><button class="primary-button" type="submit">${existing?'Unlock vault':emailMode?'Create email profile':'Create guest vault'}</button></div>
+    </form>
+  </div></section>`;
+  document.querySelector('#vault-form').addEventListener('submit',async e=>{
+    e.preventDefault(); const data=new FormData(e.currentTarget); const secret=String(data.get('secret')||'');
+    try {
+      if (existing) {
+        const unlocked=await decryptEnvelope(existing,secret);
+        const email=String(data.get('email')||'').trim().toLowerCase();
+        if (emailMode && unlocked.state.settings?.email && unlocked.state.settings.email!==email) return toast('This email does not match the vault on this device.');
+        state=unlocked.state; vaultKey=unlocked.key; vaultSalt=unlocked.salt; passphrase=secret; normalizeState();
+        if(emailMode&&!state.settings.email){state.settings.email=email;await saveState();}
+        render(); toast('Vault unlocked on this device.');
+      } else {
+        if (secret!==String(data.get('confirm')||'')) return toast('Passphrases match nahi karte.');
+        if (secret.length<8) return toast('Passphrase kam az kam 8 characters ka rakhein.');
+        vaultSalt=crypto.getRandomValues(new Uint8Array(16)); vaultKey=await deriveKey(secret,vaultSalt); passphrase=secret;
+        state=defaultState(String(data.get('owner')||'Family'),String(data.get('relation')||'Self'),String(data.get('religion')||''));
+        state.settings.theme='mint';
+        if(emailMode) state.settings.email=String(data.get('email')||'').trim().toLowerCase();
+        await encryptState(); render(); toast('Private vault ban gaya.');
+      }
+    } catch (err) { console.error(err); toast(existing?'Passphrase ghalat hai ya vault damaged hai.':'Vault tayyar nahi ho saka.'); }
+  });
+}
+function lockVault() {
+  state=null; vaultKey=null; vaultSalt=null; passphrase=''; modal=null;
+  const envelope=JSON.parse(localStorage.getItem(DB_KEY)||'null'); onboardingView(envelope);
+}
+function normalizeState() {
+  for(const key of ['medicines','doses','readings','appointments','documents','vaccines','growth','expenses','privateItems','careNotes','symptoms','water']) if(!Array.isArray(state[key])) state[key]=[];
+  if(!state.settings) state.settings={lang:'en',theme:'mint'};
+  if(!state.settings.theme) state.settings.theme='mint';
+  for(const p of state.profiles||[]) { if(!Array.isArray(p.emergencyContacts)) p.emergencyContacts=[]; if(typeof p.religion!=='string') p.religion=''; }
+}
+function appShell(content) {
+  return `<div class="shell theme-${escapeHtml(state.settings.theme||'mint')}">
+    <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">+</div><div><h1>SehatGuard</h1><p>Offline family health organizer</p></div></div>
+      <div class="top-actions"><button class="icon-button search-button" type="button" data-action="search" aria-label="Search records" title="Search">⌕</button><label class="sr-only" for="profile-switch">${t('profile')}</label><select id="profile-switch" class="profile-select" aria-label="${t('profile')}">${state.profiles.map(p=>`<option value="${escapeHtml(p.id)}" ${p.id===active().id?'selected':''}>${escapeHtml(p.name)}</option>`).join('')}</select><button class="icon-button" type="button" data-action="lock" aria-label="Lock health vault" title="Lock vault">⌑</button></div>
+    </header>
+    ${content}
+    <nav class="tabs" aria-label="Main navigation">
+      ${[['today','◷'],['medicines','＋'],['records','▤'],['family','⌂']].map(([tab,icon])=>`<button class="tab ${currentTab===tab?'active':''}" data-tab="${tab}" aria-current="${currentTab===tab?'page':'false'}"><span class="tab-icon" aria-hidden="true">${icon}</span><span>${t(tab)}</span></button>`).join('')}
+    </nav>
+  </div>${modal||''}`;
+}
+function dueRow(item) {
+  const status=item.action?.status;
+  const actionLabel=status==='taken'?'Taken':status==='skipped'?'Skipped':status==='later'?'Marked for later':t('markTaken');
+  return `<div class="dose-row"><div class="dose-time">${fmtTime(item.time)}</div><div class="dose-body"><strong>${escapeHtml(item.medicine.name)}</strong><span>${escapeHtml(item.medicine.dose)} · ${escapeHtml(item.medicine.note||'As prescribed')}</span></div><div class="dose-actions"><button class="dose-action ${status==='taken'?'done':''}" data-action="dose-status" data-status="taken" data-med="${escapeHtml(item.medicine.id)}" data-time="${escapeHtml(item.time)}" ${status==='taken'?'disabled':''}>${status?escapeHtml(actionLabel):t('markTaken')}</button>${status?`<button class="text-action" data-action="undo-dose" data-med="${escapeHtml(item.medicine.id)}" data-time="${escapeHtml(item.time)}">Undo</button>`:`<select class="dose-more" aria-label="Other action for ${escapeHtml(item.medicine.name)}" data-action="dose-choice" data-med="${escapeHtml(item.medicine.id)}" data-time="${escapeHtml(item.time)}"><option value="">More</option><option value="later">Later</option><option value="skipped">Skip</option></select>`}</div></div>`;
+}
+function renderToday() {
+  const doses=todayDoses();
+  const readings=state.readings.filter(r=>r.profileId===active().id).slice().sort((a,b)=>b.time.localeCompare(a.time)).slice(0,3);
+  const nextAppointment=state.appointments.filter(a=>a.profileId===active().id&&a.date>=localDate()).sort((a,b)=>a.date.localeCompare(b.date))[0];
+  return `<section class="hero"><div><p class="eyebrow">${t('greeting')}</p><h2>Assalam-o-alaikum, ${escapeHtml(active().name)}</h2><p>Small steps keep your family’s records ready.</p></div><div class="hero-date"><strong>${new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric'}).format(new Date())}</strong>${active().relation==='Self'?'Your profile':escapeHtml(active().relation)}</div></section>
+    <div class="notice"><strong>${t('privacy')}.</strong> ${t('privacyText')}</div>
+    <section class="grid">
+      <article class="card span-8"><div class="card-head"><div><h3>${t('next')}</h3><p class="card-sub">Scheduled for today · ${doses.length} ${doses.length===1?'dose':'doses'}</p></div><span class="count">${doses.filter(d=>d.action?.status==='taken').length}/${doses.length} done</span></div>
+        ${doses.length?`<div class="dose-list">${doses.map(dueRow).join('')}</div>`:`<div class="empty"><strong>${t('noDose')}</strong>Add a medicine schedule whenever you are ready.</div>`}
+      </article>
+      <article class="card span-4"><div class="card-head"><div><h3>${t('quick')}</h3><p class="card-sub">${t('quickSub')}</p></div></div><div class="quick-grid">
+        <button class="quick-action" data-modal="reading"><span aria-hidden="true">⌁</span>${t('reading')}</button>
+        <button class="quick-action" data-modal="medicine"><span aria-hidden="true">＋</span>${t('medicine')}</button>
+        <button class="quick-action" data-modal="appointment"><span aria-hidden="true">▦</span>${t('appointment')}</button>
+        <button class="quick-action" data-modal="document"><span aria-hidden="true">▤</span>${t('record')}</button>
+      </div></article>
+      <article class="card span-8"><div class="card-head"><div><h3>${t('recent')}</h3><p class="card-sub">Most recent values saved for ${escapeHtml(active().name)}</p></div><button class="secondary-button" data-tab="records">View all</button></div>
+        ${readings.length?`<div class="stat-row">${readings.map(r=>`<div class="stat"><small>${escapeHtml(r.type)} · ${new Date(r.time).toLocaleDateString()}</small><strong>${escapeHtml(r.value)} <small>${escapeHtml(r.unit)}</small></strong></div>`).join('')}</div>${chartSvg(state.readings.filter(r=>r.profileId===active().id&&r.type===readings[0].type))}`:`<div class="empty"><strong>${t('noReading')}</strong>Use “Add a reading” to start a history.</div>`}
+      </article>
+      <article class="card span-4"><div class="card-head"><div><h3>Next appointment</h3><p class="card-sub">Keep visit details in one place</p></div></div>
+        ${nextAppointment?`<p><strong>${escapeHtml(nextAppointment.title)}</strong></p><p class="muted">${escapeHtml(nextAppointment.date)} ${escapeHtml(nextAppointment.time||'')}<br>${escapeHtml(nextAppointment.place||'')}</p>`:`<div class="empty"><strong>No visits planned</strong>Add an appointment when you have one.</div>`}
+        <button class="secondary-button" style="margin-top:12px;width:100%" data-modal="appointment">${t('appointment')}</button>
+      </article>
+    </section><button class="quick-fab" data-action="quick-add" aria-label="Quick add">＋</button>`;
+}
+function renderMedicines() {
+  const meds=state.medicines.filter(m=>m.profileId===active().id);
+  const doses=todayDoses();
+  const shownMeds=meds.filter(m=>medicineFilter==='completed'?m.archived:!m.archived);
+  const selected=meds.find(m=>m.id===selectedMedicineId);
+  if(selected) return renderMedicineDetail(selected);
+  return `<div class="section-title"><div><p class="eyebrow">${active().name}</p><h2>${t('medicines')}</h2><p>Medicine register · doses and refill tracking</p></div><button class="primary-button" data-modal="medicine">＋ ${t('medicine')}</button></div>
+    <div class="subtabs"><button class="${medicineFilter==='active'?'selected':''}" data-med-filter="active">Active (${meds.filter(m=>!m.archived).length})</button><button class="${medicineFilter==='completed'?'selected':''}" data-med-filter="completed">Completed (${meds.filter(m=>m.archived).length})</button></div>
+    <section class="grid">${medicineFilter==='active'?`<article class="card span-12"><div class="card-head"><div><h3>Today’s schedule</h3><p class="card-sub">Reminders appear while this preview is open.</p></div></div>${doses.length?`<div class="dose-list">${doses.map(dueRow).join('')}</div>`:`<div class="empty"><strong>${t('noDose')}</strong>${t('addFirst')}</div>`}</article>`:''}
+    <article class="card span-12"><div class="card-head"><div><h3>${medicineFilter==='active'?'Medicine diary':'Completed courses'}</h3><p class="card-sub">Use the schedule confirmed by your clinician.</p></div><span class="count">${shownMeds.length} ${medicineFilter}</span></div>${shownMeds.length?`<div class="record-list">${shownMeds.map(m=>`<div class="record-row"><div class="record-body"><button class="link-button" data-med-detail="${escapeHtml(m.id)}"><strong>${escapeHtml(m.name)}${m.strength?`, ${escapeHtml(m.strength)} ${escapeHtml(m.strengthUnit)}`:''}</strong></button><span>${escapeHtml(m.dose)} · ${(m.times||[]).map(fmtTime).join(', ')} · ${m.quantity?`${escapeHtml(m.quantity)} left`:''} · ${escapeHtml(m.meal||'')}</span></div><span class="tag">${escapeHtml(m.frequency||'Daily')}</span><button class="icon-button danger" data-action="archive-med" data-id="${escapeHtml(m.id)}" aria-label="Archive ${escapeHtml(m.name)}">×</button></div>`).join('')}</div>`:`<div class="empty">${medicineFilter==='active'?t('noMed'):'No completed medicine courses.'} ${t('addFirst')}</div>`}</article></section>`;
+}
+function renderMedicineDetail(m) {
+  const logs=state.doses.filter(d=>d.medId===m.id&&d.profileId===active().id).slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12);
+  return `<div class="section-title"><div><button class="back-link" data-action="medicine-back">← Medicines</button><h2>${escapeHtml(m.name)}</h2><p>${escapeHtml(m.strength||'')} ${escapeHtml(m.strengthUnit||'')} · ${escapeHtml(m.dose)}</p></div><button class="primary-button" data-action="archive-med" data-id="${escapeHtml(m.id)}">${m.archived?'Archived':'Complete course'}</button></div>
+    <section class="grid"><article class="card span-6"><h3>Schedule</h3><p>${escapeHtml(m.frequency||'Daily')} · ${(m.times||[]).map(fmtTime).join(', ')||'No times set'}</p><p class="muted">${escapeHtml(m.meal||'Meal instruction not set')}</p><p>Start: ${escapeHtml(m.startDate||'Not set')} · End: ${escapeHtml(m.endDate||'Not set')}</p></article><article class="card span-6"><h3>Stock & refill</h3><p><strong>${escapeHtml(m.quantity||'Not tracked')}</strong> remaining</p><p>Next refill: ${escapeHtml(m.refillDate||'Not set')}</p><p>Expiry: ${escapeHtml(m.expiry||'Not set')}</p><div class="tool-row"><button class="secondary-button" data-action="stock" data-id="${escapeHtml(m.id)}" data-change="-1">− 1</button><button class="secondary-button" data-action="stock" data-id="${escapeHtml(m.id)}" data-change="1">＋ 1</button></div></article><article class="card span-12"><h3>Dose history</h3>${logs.length?`<div class="record-list">${logs.map(d=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(d.date)} · ${escapeHtml(d.time)}</strong><span>${escapeHtml(d.status)}${d.recordedBy?` · ${escapeHtml(d.recordedBy)}`:''}</span></div></div>`).join('')}</div>`:`<div class="empty">Dose history will appear here after a scheduled dose is recorded.</div>`}</article><article class="card span-12"><h3>Clinician’s note</h3><p>${escapeHtml(m.note||'No note saved.')}</p><p class="muted">This log does not provide dosing advice.</p></article></section>`;
+}
+function renderRecords() {
+  const readings=state.readings.filter(r=>r.profileId===active().id).slice().sort((a,b)=>b.time.localeCompare(a.time));
+  const documents=state.documents.filter(d=>d.profileId===active().id);
+  const visits=state.appointments.filter(a=>a.profileId===active().id).slice().sort((a,b)=>a.date.localeCompare(b.date));
+  const tabs=[['vitals','Vitals'],['reports','Reports'],['visits','Visits'],['labs','Labs']];
+  const tabbar=`<div class="subtabs">${tabs.map(([id,label])=>`<button class="${recordsSection===id?'selected':''}" data-record-section="${id}">${label}</button>`).join('')}</div>`;
+  let body='';
+  if(recordsSection==='vitals') body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Vitals</h3><p class="card-sub">Measurements are stored as entered, without interpretation.</p></div><button class="secondary-button" data-modal="reading">＋ Reading</button></div>${readings.length?`<div class="record-list">${readings.map(r=>`<div class="record-row"><div class="record-body"><button class="link-button" data-action="view-reading" data-id="${escapeHtml(r.id)}"><strong>${escapeHtml(r.type)}: ${escapeHtml(r.value)} ${escapeHtml(r.unit)}</strong></button><span>${new Date(r.time).toLocaleString()} · ${escapeHtml(r.note||'No note')}${r.pulse?` · Pulse ${escapeHtml(r.pulse)}`:''}</span></div><button class="secondary-button" data-action="view-reading" data-id="${escapeHtml(r.id)}">Trend</button><button class="icon-button danger" data-action="delete-reading" data-id="${escapeHtml(r.id)}" aria-label="Delete reading">×</button></div>`).join('')}</div>${chartSvg(readings)}`:`<div class="empty"><strong>${t('noReading')}</strong>${t('addFirst')}</div>`}</article></section>`;
+  else if(recordsSection==='reports'||recordsSection==='labs') { const filtered=documents.filter(d=>recordsSection==='labs'?/lab|test/i.test(d.category):!/lab|test/i.test(d.category)); body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>${recordsSection==='labs'?'Labs':'Report vault'}</h3><p class="card-sub">Private files stay in this encrypted vault.</p></div><button class="primary-button" data-modal="document">＋ Add report</button></div>${filtered.length?`<div class="record-list">${filtered.map(d=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(d.title)}</strong><span>${escapeHtml(d.category)} · ${escapeHtml(d.date)}</span></div><button class="secondary-button" data-action="open-doc" data-id="${escapeHtml(d.id)}">Open</button><button class="icon-button danger" data-action="delete-doc" data-id="${escapeHtml(d.id)}" aria-label="Delete record">×</button></div>`).join('')}</div>`:`<div class="empty">${recordsSection==='labs'?'No lab reports saved yet.':'No reports saved yet.'} Add a PDF or photo for your records.</div>`}</article></section>`; }
+  else body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Visits & appointments</h3><p class="card-sub">Doctor, clinic, date and notes.</p></div><button class="primary-button" data-modal="appointment">＋ Add visit</button></div>${visits.length?`<div class="record-list">${visits.map(a=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(a.title)}</strong><span>${escapeHtml(a.date)} ${escapeHtml(a.time||'')} · ${escapeHtml(a.place||'')}</span></div></div>`).join('')}</div>`:`<div class="empty">No visits saved. Add an appointment or follow-up.</div>`}<button class="secondary-button" style="width:100%;margin-top:14px" data-family-view="doctor-summary">Doctor summary</button></article></section>`;
+  return `<div class="section-title"><div><p class="eyebrow">${active().name}</p><h2>${t('records')}</h2><p>Vitals, reports, visits and lab results.</p></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}${body}`;
+}
+function renderFamily() {
+  if(familySection==='search') return renderSearch();
+  if(familySection==='emergency') return renderEmergency();
+  if(familySection==='vaccines') return renderVaccines();
+  if(familySection==='growth') return renderGrowth();
+  if(familySection==='expenses') return renderExpenses();
+  if(familySection==='private') return renderPrivateHealth();
+  if(familySection==='caregiver') return renderCaregiver();
+  if(familySection==='doctor-summary') return renderDoctorSummary();
+  return `<div class="section-title"><div><p class="eyebrow">Private on this device</p><h2>${t('family')}</h2><p>Profiles and family health tools.</p></div><button class="primary-button" data-modal="member">＋ ${t('newMember')}</button></div>
+    <section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Family profiles</h3><p class="card-sub">Select a person before adding health records.</p></div><span class="count">${state.profiles.length}</span></div>${active()?.id===state.profiles[0]?.id&&state.settings.email?`<p class="muted">Signed in on this device as ${escapeHtml(state.settings.email)}</p>`:''}<div class="member-list">${state.profiles.map(p=>`<div class="member-row"><div class="avatar">${escapeHtml(p.name.slice(0,1).toUpperCase())}</div><div class="record-body"><strong>${escapeHtml(p.name)} ${p.id===active().id?'· Active':''}</strong><span>${escapeHtml(p.relation||'Family member')}${p.religion?` · ${escapeHtml(p.religion)}`:''} ${p.bloodGroup?`· ${escapeHtml(p.bloodGroup)}`:''}</span></div><button class="secondary-button" data-action="switch-profile" data-id="${escapeHtml(p.id)}">${p.id===active().id?'Selected':'Select'}</button></div>`).join('')}</div></article>
+      <article class="card span-12"><div class="card-head"><div><h3>Family overview</h3><p class="card-sub">Tools linked to the selected profile.</p></div></div><div class="module-grid">${[['emergency','Emergency card aur SOS','Contacts, allergies and emergency details','☎'],['vaccines','Vaccination','Record clinic-confirmed vaccines','＋'],['growth','Growth chart','Save weight and height records','↗'],['expenses','Kharcha','Keep health expense notes','₨'],['private','Private health','Store a private note in your vault','▣'],['caregiver','Caregiver handover','Share a saved care note','⇄'],['doctor-summary','Doctor summary','Prepare selected records to share','▤'],['settings','Backup aur restore','Encrypted copy and app appearance','⚙']].map(([id,title,sub,icon])=>id==='settings'?`<button class="module-card" data-action="scroll-settings"><span class="module-icon">${icon}</span><strong>${title}</strong><small>${sub}</small></button>`:`<button class="module-card" data-family-view="${id}"><span class="module-icon">${icon}</span><strong>${title}</strong><small>${sub}</small></button>`).join('')}</div></article>
+      <article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><label class="secondary-button" style="display:grid;place-items:center;cursor:pointer">${t('import')}<input type="file" accept="application/json,.sgbackup" data-action="restore" hidden /></label></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language"><option value="en" ${state.settings.lang==='en'?'selected':''}>English</option><option value="ur" ${state.settings.lang==='ur'?'selected':''}>Roman Urdu</option></select></div><div class="field"><label for="theme">App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><button class="secondary-button" style="width:100%;margin-top:14px" data-action="lock">Lock vault</button></article>
+      <article class="card span-12"><h3>Care and safety</h3><p class="muted">The app organizes records and reminders. It does not diagnose conditions or recommend medicines or doses. Enter instructions provided by a clinician. No health data is sent to a server in this preview.</p></article></section>`;
+}
+function familyBack(title,content){return `<div class="section-title"><div><button class="back-link" data-action="family-back">← Family overview</button><h2>${title}</h2><p>${escapeHtml(active().name)} · saved in the encrypted vault</p></div></div>${content}`;}
+function renderEmergency(){const p=active();return familyBack('Emergency card aur SOS',`<section class="grid"><article class="card span-12"><a class="sos-button" href="tel:${escapeHtml(p.emergencyNumber||'1122')}">☎ SOS: contact ko call karein</a><p class="muted">Call button tap karne par phone dialer khulta hai. Location ya message automatically share nahi hota.</p></article><article class="card span-12"><h3>Emergency health details</h3><div class="record-list"><div class="record-row"><strong>Name</strong><span>${escapeHtml(p.name)}</span></div><div class="record-row"><strong>Blood group</strong><span>${escapeHtml(p.bloodGroup||'Not entered')}</span></div><div class="record-row"><strong>Allergies</strong><span>${escapeHtml(p.allergies||'Not entered')}</span></div><div class="record-row"><strong>Conditions</strong><span>${escapeHtml(p.conditions||'Not entered')}</span></div></div><button class="secondary-button" data-modal="profileEdit">Update profile details</button></article><article class="card span-12"><div class="card-head"><h3>Emergency contacts</h3><button class="secondary-button" data-modal="emergencyContact">＋ Contact</button></div>${p.emergencyContacts.length?`<div class="record-list">${p.emergencyContacts.map(c=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(c.name)}</strong><span>${escapeHtml(c.relation)} · ${escapeHtml(c.phone)}</span></div><a class="secondary-button" href="tel:${escapeHtml(c.phone)}">Call</a></div>`).join('')}</div>`:'<div class="empty">Add a trusted family or caregiver contact.</div>'}</article></section>`);}
+function renderVaccines(){const rows=state.vaccines.filter(v=>v.profileId===active().id).slice().sort((a,b)=>(a.dueDate||a.date).localeCompare(b.dueDate||b.date));return familyBack('Vaccination',`<div class="notice"><strong>Clinic-confirmed schedule.</strong> Add dates and vaccine details from your health worker or vaccine card.</div><section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Vaccine records</h3><p class="card-sub">Due and completed entries for this profile.</p></div><button class="primary-button" data-modal="vaccine">＋ Add record</button></div>${rows.length?`<div class="record-list">${rows.map(v=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(v.name)}${v.dose?` · ${escapeHtml(v.dose)}`:''}</strong><span>${v.status==='completed'?`Given ${escapeHtml(v.date)}`:`Due ${escapeHtml(v.dueDate||'date not set')}`} ${v.source?`· ${escapeHtml(v.source)}`:''}</span></div><span class="tag">${escapeHtml(v.status)}</span>${v.status!=='completed'?`<button class="secondary-button" data-action="vaccine-done" data-id="${escapeHtml(v.id)}">Mark given</button>`:''}</div>`).join('')}</div>`:'<div class="empty">No vaccine records yet. Add information from your clinic card.</div>'}</article></section>`);}
+function renderGrowth(){const rows=state.growth.filter(x=>x.profileId===active().id).slice().sort((a,b)=>a.date.localeCompare(b.date));return familyBack('Growth chart',`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Growth measurements</h3><p class="card-sub">Saved values only; no percentiles or diagnosis are calculated.</p></div><button class="primary-button" data-modal="growth">＋ Measurement</button></div>${rows.length?`<div class="record-list">${rows.map(x=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(x.type)} · ${escapeHtml(x.value)} ${escapeHtml(x.unit)}</strong><span>${escapeHtml(x.date)}</span></div></div>`).join('')}</div>${chartSvg(rows.map(x=>({type:x.type,value:x.value,time:x.date})))}`:'<div class="empty">Add weight, height or head circumference measurements.</div>'}</article></section>`);}
+function renderExpenses(){const rows=state.expenses.filter(x=>x.profileId===active().id).slice().sort((a,b)=>b.date.localeCompare(a.date));const total=rows.reduce((n,x)=>n+(Number(x.amount)||0),0);return familyBack('Kharcha',`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Health expenses</h3><p class="card-sub">Recorded total: ${escapeHtml(total.toLocaleString())}</p></div><button class="primary-button" data-modal="expense">＋ Add expense</button></div>${rows.length?`<div class="record-list">${rows.map(x=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(x.title)} · ${escapeHtml(x.amount)}</strong><span>${escapeHtml(x.category)} · ${escapeHtml(x.date)}</span></div></div>`).join('')}</div>`:'<div class="empty">No expenses saved yet.</div>'}</article></section>`);}
+function renderPrivateHealth(){const rows=state.privateItems.filter(x=>x.profileId===active().id);return familyBack('Private health',`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Private notes</h3><p class="card-sub">Visible after unlocking this encrypted family vault.</p></div><button class="primary-button" data-modal="private">＋ Add note</button></div>${rows.length?`<div class="record-list">${rows.map(x=>`<article class="record-row"><div class="record-body"><strong>${escapeHtml(x.title)}</strong><span>${escapeHtml(x.text)}</span></div></article>`).join('')}</div>`:'<div class="empty">No private notes saved.</div>'}</article></section>`);}
+function renderCaregiver(){const rows=state.careNotes.filter(x=>x.profileId===active().id).slice().sort((a,b)=>b.date.localeCompare(a.date));return familyBack('Caregiver handover',`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Saved handover notes</h3><p class="card-sub">Use notes agreed with the family or clinician.</p></div><button class="primary-button" data-modal="caregiver">＋ Add note</button></div>${rows.length?`<div class="record-list">${rows.map(x=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(x.date)} ${x.person?`· ${escapeHtml(x.person)}`:''}</strong><span>${escapeHtml(x.text)}</span></div></div>`).join('')}</div>`:'<div class="empty">No handover notes saved.</div>'}</article></section>`);}
+function renderDoctorSummary(){return familyBack('Doctor summary',`<section class="grid"><article class="card span-12"><h3>Choose what to include</h3><p class="card-sub">Review before printing or sharing.</p><div class="form summary-options"><label><input type="checkbox" checked disabled /> Allergies and conditions</label><label><input type="checkbox" checked disabled /> Current medicines</label><label><input type="checkbox" checked disabled /> Vitals and trends</label><label><input type="checkbox" checked /> Questions for doctor</label><label><input type="checkbox" /> Reports (file names only)</label></div><div class="field" style="margin-top:16px"><label for="summary-range">Date range</label><select id="summary-range"><option value="30">Last 1 month</option><option value="90" selected>Last 3 months</option><option value="180">Last 6 months</option></select></div><div class="notice">This summary contains user-entered records. It does not provide a diagnosis.</div><button class="primary-button" data-action="print">Preview / Print summary</button></article></section>`);}
+function renderSearch(){const q=searchQuery.trim().toLowerCase();const matches=[...state.medicines.filter(x=>x.profileId===active().id).map(x=>({kind:'Medicine',title:x.name,sub:x.dose})),...state.readings.filter(x=>x.profileId===active().id).map(x=>({kind:'Vital',title:`${x.type}: ${x.value}`,sub:new Date(x.time).toLocaleDateString()})),...state.documents.filter(x=>x.profileId===active().id).map(x=>({kind:'Report',title:x.title,sub:x.category})),...state.appointments.filter(x=>x.profileId===active().id).map(x=>({kind:'Visit',title:x.title,sub:x.date}))].filter(x=>!q||`${x.kind} ${x.title} ${x.sub}`.toLowerCase().includes(q));return familyBack('Search records',`<form class="search-form" id="search-form"><label for="record-query">Search this profile</label><input id="record-query" name="query" value="${escapeHtml(searchQuery)}" placeholder="Medicine, reading, report..."/><button class="primary-button" type="submit">Search</button></form><section class="card"><h3>Results (${matches.length})</h3>${matches.length?`<div class="record-list">${matches.map(x=>`<div class="record-row"><span class="tag">${escapeHtml(x.kind)}</span><div class="record-body"><strong>${escapeHtml(x.title)}</strong><span>${escapeHtml(x.sub)}</span></div></div>`).join('')}</div>`:'<div class="empty">No matching records.</div>'}</section>`);}
+function chartSvg(rows) {
+  const vals=rows.slice().sort((a,b)=>a.time.localeCompare(b.time)).slice(-7);
+  if(vals.length<2) return '';
+  const nums=vals.map(r=>parseFloat(String(r.value).match(/-?\d+(\.\d+)?/)?.[0]||0));
+  const min=Math.min(...nums),max=Math.max(...nums),range=max-min||1;
+  const points=nums.map((n,i)=>`${24+i* (252/(nums.length-1))},${96-((n-min)/range)*68}`).join(' ');
+  return `<div class="chart" role="img" aria-label="Trend of recent ${escapeHtml(vals[0].type)} readings"><svg viewBox="0 0 300 120"><line x1="20" y1="98" x2="280" y2="98" stroke="#c8ded8"/><polyline points="${points}" fill="none" stroke="#087e75" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${nums.map((n,i)=>`<circle cx="${24+i*(252/(nums.length-1))}" cy="${96-((n-min)/range)*68}" r="4" fill="#087e75"/>`).join('')}</svg></div>`;
+}
+function render() {
+  if (!state) return;
+  normalizeState();
+  const view=currentTab==='today'?renderToday():currentTab==='medicines'?renderMedicines():currentTab==='records'?renderRecords():renderFamily();
+  app.innerHTML=appShell(view);
+}
+function openModal(kind) {
+  const configs={
+    reading:{title:t('reading'),body:`<div class="wizard-stepper"><span class="selected">1 Type</span><span class="selected">2 Values</span><span>3 Save</span></div><div class="field"><label for="type">Reading type</label><select id="type" name="type"><option>Blood pressure</option><option>Blood sugar</option><option>Temperature</option><option>Weight</option><option>Height</option><option>SpO₂</option><option>Heart rate</option></select></div><div class="field"><label for="value">Value</label><input id="value" name="value" placeholder="For single value e.g. 110" /></div><div class="field"><label for="systolic">Upper BP (systolic)</label><input id="systolic" name="systolic" type="number" min="1" max="350" placeholder="128" /></div><div class="field"><label for="diastolic">Lower BP (diastolic)</label><input id="diastolic" name="diastolic" type="number" min="1" max="250" placeholder="82" /></div><div class="field"><label for="pulse">Pulse (optional)</label><input id="pulse" name="pulse" type="number" min="1" max="300" placeholder="74" /></div><div class="field"><label for="unit">Unit</label><input id="unit" name="unit" placeholder="mmHg, mg/dL, °C…" /></div><div class="field"><label for="context">Context</label><select id="context" name="context"><option>Not specified</option><option>Fasting</option><option>After meal</option><option>Random</option></select></div><div class="field"><label for="reading-time">Date and time</label><input id="reading-time" name="readingTime" type="datetime-local" /></div><div class="field full"><label for="note">Note (optional)</label><textarea id="note" name="note" placeholder="Add a short note"></textarea><small class="modal-note">Values are saved as entered. The app does not interpret them.</small></div>`},
+    medicine:{title:t('medicine'),body:`<div class="wizard-stepper"><span class="selected">1 Medicine</span><span class="selected">2 Schedule</span><span class="selected">3 Preview</span><span>4 Save</span></div><p class="modal-note field full">Enter the medicine and schedule exactly as instructed by the clinician or pharmacist.</p><div class="field"><label for="med-name">Medicine name</label><input id="med-name" name="name" required maxlength="80" /></div><div class="field"><label for="med-strength">Strength</label><input id="med-strength" name="strength" placeholder="500" /></div><div class="field"><label for="med-strength-unit">Strength unit</label><input id="med-strength-unit" name="strengthUnit" placeholder="mg" /></div><div class="field"><label for="med-dose">Dose per reminder</label><input id="med-dose" name="dose" required placeholder="1 tablet" /></div><div class="field"><label for="meal">Meal instruction</label><select id="meal" name="meal"><option>Not specified</option><option>Before meal</option><option>After meal</option><option>With food</option></select></div><div class="field"><label for="med-frequency">Schedule</label><select id="med-frequency" name="frequency"><option>Daily</option><option>Selected days</option><option>As needed</option></select></div><div class="field"><label for="med-time-1">Reminder time 1</label><input id="med-time-1" name="time1" type="time" required /></div><div class="field"><label for="med-time-2">Reminder time 2 (optional)</label><input id="med-time-2" name="time2" type="time" /></div><div class="field"><label for="med-start">Start date</label><input id="med-start" name="startDate" type="date" value="${localDate()}" /></div><div class="field"><label for="med-end">End date (optional)</label><input id="med-end" name="endDate" type="date" /></div><div class="field"><label for="quantity">Stock quantity (optional)</label><input id="quantity" name="quantity" type="number" min="0" /></div><div class="field"><label for="refill">Next refill (optional)</label><input id="refill" name="refillDate" type="date" /></div><div class="field"><label for="expiry">Expiry (optional)</label><input id="expiry" name="expiry" type="date" /></div><div class="field"><label for="doctor">Doctor or clinic (optional)</label><input id="doctor" name="doctor" /></div><div class="field full"><label for="med-note">Clinician’s note (optional)</label><textarea id="med-note" name="note" placeholder="Only enter instructions you already received"></textarea></div>`},
+    appointment:{title:t('appointment'),body:`<div class="field"><label for="appt-title">Visit or appointment</label><input id="appt-title" name="title" required placeholder="For example, follow-up visit" /></div><div class="field"><label for="appt-date">Date</label><input id="appt-date" name="date" type="date" required /></div><div class="field"><label for="appt-time">Time (optional)</label><input id="appt-time" name="time" type="time" /></div><div class="field"><label for="appt-place">Doctor or clinic</label><input id="appt-place" name="place" /></div><div class="field full"><label for="appt-note">Questions or notes (optional)</label><textarea id="appt-note" name="note"></textarea></div>`},
+    document:{title:t('record'),body:`<div class="field"><label for="doc-title">Record title</label><input id="doc-title" name="title" required /></div><div class="field"><label for="doc-category">Type</label><select id="doc-category" name="category"><option>Lab report</option><option>Prescription</option><option>Discharge note</option><option>Vaccine card</option><option>Other</option></select></div><div class="field"><label for="doc-date">Record date</label><input id="doc-date" name="date" type="date" value="${localDate()}" /></div><div class="field"><label for="doc-file">Photo or PDF (up to 1 MB)</label><input id="doc-file" name="file" type="file" accept="image/*,application/pdf" /></div><div class="field full"><label for="doc-note">Note (optional)</label><textarea id="doc-note" name="note"></textarea></div>`},
+    member:{title:t('newMember'),body:`<div class="field"><label for="member-name">Name</label><input id="member-name" name="name" required maxlength="50" /></div><div class="field"><label for="member-religion">Religion (optional)</label><select id="member-religion" name="religion">${religionOptions()}</select></div><div class="field"><label for="member-relation">Relationship</label><select name="relation" id="member-relation"><option>Parent</option><option>Child</option><option>Partner</option><option>Caregiver</option><option>Other</option></select></div><div class="field"><label for="member-blood">Blood group (optional)</label><select id="member-blood" name="bloodGroup"><option value="">Unknown</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select></div><div class="field"><label for="member-dob">Date of birth (optional)</label><input id="member-dob" name="dateOfBirth" type="date" /></div><div class="field full"><label for="member-allergies">Allergies (optional)</label><textarea id="member-allergies" name="allergies"></textarea></div><div class="field full"><label for="member-conditions">Conditions or notes (optional)</label><textarea id="member-conditions" name="conditions"></textarea></div><p class="modal-note field full">Religion is optional. Profiles share this encrypted vault. Individual profile PINs are not implemented in this browser preview.</p>`},
+    vaccine:{title:'Add vaccine record',body:`<div class="field"><label for="vax-name">Vaccine name</label><input id="vax-name" name="name" required placeholder="Enter the name from your clinic card" /></div><div class="field"><label for="vax-dose">Dose label (optional)</label><input id="vax-dose" name="dose" placeholder="As written on the card" /></div><div class="field"><label for="vax-due">Due date (optional)</label><input id="vax-due" name="dueDate" type="date" /></div><div class="field"><label for="vax-date">Given on (optional)</label><input id="vax-date" name="date" type="date" /></div><div class="field"><label for="vax-source">Schedule source</label><input id="vax-source" name="source" placeholder="Clinic / health worker" /></div><div class="field"><label for="vax-batch">Batch number (optional)</label><input id="vax-batch" name="batch" /></div><p class="modal-note field full">Use the schedule confirmed by your child's health worker; this app does not create a vaccine schedule.</p>`},
+    growth:{title:'Add growth measurement',body:`<div class="field"><label for="growth-type">Measurement</label><select id="growth-type" name="type"><option>Weight</option><option>Height</option><option>Head circumference</option></select></div><div class="field"><label for="growth-value">Value</label><input id="growth-value" name="value" type="number" step="0.1" required /></div><div class="field"><label for="growth-unit">Unit</label><select id="growth-unit" name="unit"><option>kg</option><option>cm</option><option>g</option></select></div><div class="field"><label for="growth-date">Date</label><input id="growth-date" name="date" type="date" value="${localDate()}" /></div><p class="modal-note field full">Measurements are stored as records and are not interpreted as a diagnosis.</p>`},
+    expense:{title:'Add health expense',body:`<div class="field"><label for="expense-title">Expense</label><input id="expense-title" name="title" required placeholder="Clinic visit" /></div><div class="field"><label for="expense-amount">Amount</label><input id="expense-amount" name="amount" type="number" min="0" step="0.01" required /></div><div class="field"><label for="expense-date">Date</label><input id="expense-date" name="date" type="date" value="${localDate()}" /></div><div class="field"><label for="expense-category">Category</label><select id="expense-category" name="category"><option>Medicine</option><option>Visit</option><option>Test</option><option>Other</option></select></div><div class="field full"><label for="expense-note">Note (optional)</label><textarea id="expense-note" name="note"></textarea></div>`},
+    private:{title:'Private health note',body:`<div class="field full"><label for="private-title">Title</label><input id="private-title" name="title" required /></div><div class="field full"><label for="private-text">Private note</label><textarea id="private-text" name="text" required></textarea></div><p class="modal-note field full">This note is stored in the encrypted family vault.</p>`},
+    emergencyContact:{title:'Emergency contact',body:`<div class="field"><label for="contact-name">Name</label><input id="contact-name" name="name" required /></div><div class="field"><label for="contact-relation">Relationship</label><input id="contact-relation" name="relation" /></div><div class="field full"><label for="contact-phone">Phone number</label><input id="contact-phone" name="phone" type="tel" required /></div>`},
+    profileEdit:{title:'Profile details',body:`<div class="field"><label for="member-name">Name</label><input id="member-name" name="name" required maxlength="50" value="${escapeHtml(active().name)}" /></div><div class="field"><label for="member-religion">Religion (optional)</label><select id="member-religion" name="religion">${religionOptions(active().religion||'')}</select></div><div class="field"><label for="member-relation">Relationship</label><input id="member-relation" name="relation" value="${escapeHtml(active().relation||'')}" /></div><div class="field"><label for="member-blood">Blood group</label><select id="member-blood" name="bloodGroup"><option value="">Unknown</option>${['A+','A-','B+','B-','AB+','AB-','O+','O-'].map(x=>`<option ${active().bloodGroup===x?'selected':''}>${x}</option>`).join('')}</select></div><div class="field"><label for="member-dob">Date of birth</label><input id="member-dob" name="dateOfBirth" type="date" value="${escapeHtml(active().dateOfBirth||'')}" /></div><div class="field full"><label for="member-allergies">Allergies</label><textarea id="member-allergies" name="allergies">${escapeHtml(active().allergies||'')}</textarea></div><div class="field full"><label for="member-conditions">Conditions</label><textarea id="member-conditions" name="conditions">${escapeHtml(active().conditions||'')}</textarea></div>`},
+    caregiver:{title:'Caregiver handover',body:`<div class="field full"><label for="care-note">Care note for family member</label><textarea id="care-note" name="text" required placeholder="Write the instructions agreed with the family or clinician"></textarea></div><div class="field"><label for="care-date">Date</label><input id="care-date" name="date" type="date" value="${localDate()}" /></div><div class="field"><label for="care-person">Shared with</label><input id="care-person" name="person" /></div>`},
+    symptom:{title:'Add symptom note',body:`<div class="field"><label for="symptom">Symptom or observation</label><input id="symptom" name="title" required /></div><div class="field"><label for="symptom-time">Date and time</label><input id="symptom-time" name="date" type="datetime-local" /></div><div class="field"><label for="symptom-severity">Self-described severity</label><select id="symptom-severity" name="severity"><option>Not rated</option><option>Mild</option><option>Moderate</option><option>Severe</option></select></div><div class="field full"><label for="symptom-note">Note</label><textarea id="symptom-note" name="note"></textarea></div><p class="modal-note field full">This is a personal note, not symptom triage or medical advice.</p>`},
+    water:{title:'Log water',body:`<div class="field"><label for="water-amount">Amount</label><input id="water-amount" name="amount" type="number" min="1" required placeholder="250" /></div><div class="field"><label for="water-unit">Unit</label><select id="water-unit" name="unit"><option>ml</option><option>cup</option></select></div><div class="field"><label for="water-time">Time</label><input id="water-time" name="time" type="time" /></div><p class="modal-note field full">Water log only; the app does not set a personal fluid target.</p>`},
+  };
+  const config=configs[kind]; if(!config)return;
+  modal=`<div class="modal-backdrop" data-close><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><h2 id="modal-title">${config.title}</h2><button class="icon-button" type="button" data-close aria-label="Close dialog">×</button></header><form class="form" id="data-form" data-kind="${kind}">${config.body}<div class="form-actions"><button type="button" class="secondary-button" data-close>${t('cancel')}</button><button type="submit" class="primary-button">${t('save')}</button></div></form></section></div>`;
+  render(); document.querySelector('#data-form input, #data-form select, #data-form textarea')?.focus();
+}
+function openQuickSheet(){modal=`<div class="modal-backdrop quick-sheet" data-close><section class="modal" role="dialog" aria-modal="true" aria-labelledby="quick-title"><header class="modal-head"><div><h2 id="quick-title">Kya jorein?</h2><p class="card-sub">Aapki family ke liye naya record</p></div><button class="icon-button" data-close aria-label="Close">×</button></header><div class="quick-sheet-grid">${[['reading','Reading','↗'],['medicine','Dawai','＋'],['document','Report','▤'],['appointment','Visit','▦'],['symptom','Symptom','♡'],['water','Paani','◌']].map(([id,label,icon])=>`<button class="quick-sheet-item" data-quick-modal="${id}"><span>${icon}</span>${label}</button>`).join('')}</div></section></div>`;render();}
+async function submitModal(form) {
+  const data=new FormData(form),kind=form.dataset.kind,profileId=active().id;
+  if(kind==='reading') {
+    const type=String(data.get('type')),sys=String(data.get('systolic')||'').trim(),dia=String(data.get('diastolic')||'').trim();
+    const value=type==='Blood pressure'&&sys&&dia?`${sys}/${dia}`:String(data.get('value')||'').trim();
+    if(!value) return toast(type==='Blood pressure'?'BP ke dono numbers ya ek value enter karein.':'Reading value enter karein.');
+    const timeValue=String(data.get('readingTime')||'');
+    state.readings.push({id:uid(),profileId,type,value,unit:String(data.get('unit')||(type==='Blood pressure'?'mmHg':'')),pulse:String(data.get('pulse')||''),context:String(data.get('context')||''),note:String(data.get('note')||''),time:timeValue?new Date(timeValue).toISOString():new Date().toISOString()});
+  } else if(kind==='medicine') {
+    const times=[data.get('time1'),data.get('time2')].map(String).filter(Boolean);
+    state.medicines.push({id:uid(),profileId,name:String(data.get('name')).trim(),strength:String(data.get('strength')||''),strengthUnit:String(data.get('strengthUnit')||''),dose:String(data.get('dose')).trim(),meal:String(data.get('meal')||''),times:[...new Set(times)].sort(),quantity:String(data.get('quantity')||''),frequency:String(data.get('frequency')),startDate:String(data.get('startDate')||localDate()),endDate:String(data.get('endDate')||''),refillDate:String(data.get('refillDate')||''),expiry:String(data.get('expiry')||''),doctor:String(data.get('doctor')||''),note:String(data.get('note')||''),createdAt:new Date().toISOString(),archived:false});
+  } else if(kind==='appointment') {
+    state.appointments.push({id:uid(),profileId,title:String(data.get('title')).trim(),date:String(data.get('date')),time:String(data.get('time')||''),place:String(data.get('place')||''),note:String(data.get('note')||'')});
+  } else if(kind==='member') {
+    const person={id:uid(),name:String(data.get('name')).trim(),relation:String(data.get('relation')),religion:String(data.get('religion')||''),bloodGroup:String(data.get('bloodGroup')||''),dateOfBirth:String(data.get('dateOfBirth')||''),allergies:String(data.get('allergies')||''),conditions:String(data.get('conditions')||''),emergencyContacts:[],createdAt:new Date().toISOString()}; state.profiles.push(person); state.activeProfileId=person.id;
+  } else if(kind==='profileEdit') {
+    Object.assign(active(),{name:String(data.get('name')).trim(),relation:String(data.get('relation')||''),religion:String(data.get('religion')||''),bloodGroup:String(data.get('bloodGroup')||''),dateOfBirth:String(data.get('dateOfBirth')||''),allergies:String(data.get('allergies')||''),conditions:String(data.get('conditions')||'')});
+  } else if(kind==='document') {
+    const file=data.get('file'); let fileData='';
+    if(file?.size) {
+      if(file.size>1024*1024) return toast('File 1 MB se chhoti honi chahiye.');
+      fileData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
+    }
+    state.documents.push({id:uid(),profileId,title:String(data.get('title')).trim(),category:String(data.get('category')),date:String(data.get('date')||localDate()),note:String(data.get('note')||''),fileName:file?.name||'',fileData});
+  } else if(kind==='vaccine') {
+    state.vaccines.push({id:uid(),profileId,name:String(data.get('name')).trim(),dose:String(data.get('dose')||''),dueDate:String(data.get('dueDate')||''),date:String(data.get('date')||''),source:String(data.get('source')||''),batch:String(data.get('batch')||''),status:data.get('date')?'completed':'due',createdAt:new Date().toISOString()});
+  } else if(kind==='growth') {
+    state.growth.push({id:uid(),profileId,type:String(data.get('type')),value:String(data.get('value')),unit:String(data.get('unit')),date:String(data.get('date')||localDate())});
+  } else if(kind==='expense') {
+    state.expenses.push({id:uid(),profileId,title:String(data.get('title')).trim(),amount:String(data.get('amount')),date:String(data.get('date')||localDate()),category:String(data.get('category')),note:String(data.get('note')||'')});
+  } else if(kind==='private') {
+    state.privateItems.push({id:uid(),profileId,title:String(data.get('title')).trim(),text:String(data.get('text')).trim(),createdAt:new Date().toISOString()});
+  } else if(kind==='emergencyContact') {
+    active().emergencyContacts.push({id:uid(),name:String(data.get('name')).trim(),relation:String(data.get('relation')||''),phone:String(data.get('phone')).trim()});
+  } else if(kind==='caregiver') {
+    state.careNotes.push({id:uid(),profileId,text:String(data.get('text')).trim(),date:String(data.get('date')||localDate()),person:String(data.get('person')||'')});
+  } else if(kind==='symptom') {
+    state.symptoms.push({id:uid(),profileId,title:String(data.get('title')).trim(),date:String(data.get('date')||new Date().toISOString()),severity:String(data.get('severity')),note:String(data.get('note')||'')});
+  } else if(kind==='water') {
+    state.water.push({id:uid(),profileId,amount:String(data.get('amount')),unit:String(data.get('unit')),date:localDate(),time:String(data.get('time')||new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date()))});
+  }
+  modal=null; await saveState(); render(); toast('Record is device par save ho gaya.');
+}
+async function markDose(medId,time) {
+  const previous=findDose(medId,time);
+  if(previous?.status==='taken') return;
+  state.doses.push({id:uid(),profileId:active().id,medId,date:localDate(),time,status:'taken',recordedAt:new Date().toISOString(),recordedBy:active().name});
+  const med=state.medicines.find(m=>m.id===medId);
+  if(med?.quantity && Number(med.quantity)>0) med.quantity=String(Number(med.quantity)-1);
+  await saveState(); render(); toast(`${med?.name||'Dose'} — ${t('taken')}`);
+}
+async function setDoseStatus(medId,time,status) {
+  const prior=findDose(medId,time);
+  if(prior?.status==='taken') return;
+  if(prior) { prior.status=status; prior.recordedAt=new Date().toISOString(); }
+  else state.doses.push({id:uid(),profileId:active().id,medId,date:localDate(),time,status,recordedAt:new Date().toISOString(),recordedBy:active().name});
+  if(status==='taken') {
+    const med=state.medicines.find(m=>m.id===medId);
+    if(med?.quantity && Number(med.quantity)>0) med.quantity=String(Number(med.quantity)-1);
+  }
+  await saveState();render();toast(status==='later'?'Dose baad mein ke liye mark hui.':status==='skipped'?'Dose skipped ke taur par record hui.':'Dose update ho gayi.');
+}
+async function undoDose(medId,time) {
+  const dose=findDose(medId,time); if(!dose)return;
+  if(dose.status==='taken') {
+    const med=state.medicines.find(m=>m.id===medId);
+    if(med?.quantity) med.quantity=String(Number(med.quantity)+1);
+  }
+  state.doses=state.doses.filter(d=>d!==dose);
+  await saveState();render();toast('Dose action undo ho gaya.');
+}
+async function backup() {
+  await saveQueue;
+  const envelope=localStorage.getItem(DB_KEY); if(!envelope)return toast('Backup abhi available nahi.');
+  const blob=new Blob([JSON.stringify({app:'SehatGuard',version:1,createdAt:new Date().toISOString(),encryptedVault:JSON.parse(envelope)},null,2)],{type:'application/json'});
+  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=`sehatguard-backup-${localDate()}.sgbackup`;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);toast('Encrypted backup download ho gaya.');
+}
+async function restore(file) {
+  try {
+    const backup=JSON.parse(await file.text());
+    if(backup.app!=='SehatGuard'||!backup.encryptedVault) throw new Error('Invalid backup file');
+    const secret=window.prompt('Backup restore karne ke liye vault passphrase enter karein:'); if(!secret)return;
+    const unlocked=await decryptEnvelope(backup.encryptedVault,secret);
+    if(!window.confirm(`${unlocked.state.profiles.length} profile(s) and ${unlocked.state.readings.length} reading(s) will replace this device vault. Continue?`))return;
+    state=unlocked.state;vaultKey=unlocked.key;vaultSalt=unlocked.salt;passphrase=secret;await encryptState();render();toast('Encrypted backup restore ho gaya.');
+  } catch(error){console.error(error);toast('Backup open nahi hua. Passphrase ya file check karein.');}
+}
+function openDocument(id) {
+  const doc=state.documents.find(d=>d.id===id); if(!doc)return;
+  if(!doc.fileData)return toast('Is record ke saath file attach nahi hai.');
+  const w=window.open(); if(!w)return toast('Browser ne new tab block ki.');
+  if(doc.fileData.startsWith('data:application/pdf')) w.location.href=doc.fileData;
+  else w.document.write(`<title>${escapeHtml(doc.title)}</title><img alt="${escapeHtml(doc.title)}" src="${doc.fileData}" style="max-width:100%;height:auto">`);
+}
+function printSummary() {
+  const readings=state.readings.filter(r=>r.profileId===active().id).sort((a,b)=>a.time.localeCompare(b.time));
+  const meds=state.medicines.filter(m=>m.profileId===active().id&&!m.archived);
+  const notes=`<html><head><title>SehatGuard doctor summary</title><style>body{font:16px Arial,sans-serif;padding:30px;color:#173a38}h1{font-size:24px}h2{margin-top:28px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}small{color:#555}</style></head><body><h1>SehatGuard — Health record summary</h1><p>Profile: ${escapeHtml(active().name)} · Generated: ${new Date().toLocaleString()}</p><p><small>Records supplied by the user. This summary is not a diagnosis or medical advice.</small></p><h2>Medicines</h2><table><tr><th>Name</th><th>Dose</th><th>Times</th></tr>${meds.map(m=>`<tr><td>${escapeHtml(m.name)}</td><td>${escapeHtml(m.dose)}</td><td>${m.times.map(fmtTime).join(', ')}</td></tr>`).join('')}</table><h2>Readings</h2><table><tr><th>Date</th><th>Type</th><th>Value</th><th>Note</th></tr>${readings.map(r=>`<tr><td>${new Date(r.time).toLocaleString()}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.value)} ${escapeHtml(r.unit)}</td><td>${escapeHtml(r.note)}</td></tr>`).join('')}</table><p><small>Share this document only with someone you choose.</small></p><script>window.onload=()=>window.print()<\/script></body></html>`;
+  const w=window.open(); if(!w)return toast('Browser ne print window block ki.');w.document.write(notes);w.document.close();
+}
+app.addEventListener('click',async e=>{
+  const auth=e.target.closest('[data-auth]');
+  if(auth){
+    if(auth.dataset.auth==='back') return welcomeView(storedEnvelope());
+    if(auth.dataset.auth==='guest') return onboardingView(storedEnvelope(),'guest');
+    if(auth.dataset.auth==='email') return onboardingView(storedEnvelope(),'email');
+    if(auth.dataset.auth==='google') return toast('Google sign-in abhi configure nahi. Guest ya email vault use karein.');
+  }
+  const tab=e.target.closest('[data-tab]'); if(tab){currentTab=tab.dataset.tab;familySection='';selectedMedicineId='';modal=null;render();return;}
+  const familyView=e.target.closest('[data-family-view]'); if(familyView){currentTab='family';familySection=familyView.dataset.familyView;modal=null;render();return;}
+  const recordSection=e.target.closest('[data-record-section]'); if(recordSection){recordsSection=recordSection.dataset.recordSection;render();return;}
+  const medFilter=e.target.closest('[data-med-filter]'); if(medFilter){medicineFilter=medFilter.dataset.medFilter;selectedMedicineId='';render();return;}
+  const medDetail=e.target.closest('[data-med-detail]'); if(medDetail){selectedMedicineId=medDetail.dataset.medDetail;render();return;}
+  const quickModal=e.target.closest('[data-quick-modal]'); if(quickModal){openModal(quickModal.dataset.quickModal);return;}
+  const modalButton=e.target.closest('[data-modal]'); if(modalButton){openModal(modalButton.dataset.modal);return;}
+  const close=e.target.closest('[data-close]'); if(close&&close.classList.contains('modal-backdrop')||close&&close.dataset.close!==undefined){modal=null;render();return;}
+  const action=e.target.closest('[data-action]'); if(!action)return;
+  if(action.dataset.action==='quick-add') return openQuickSheet();
+  if(action.dataset.action==='search'){currentTab='family';familySection='search';searchQuery='';render();return;}
+  if(action.dataset.action==='family-back'){familySection='';render();return;}
+  if(action.dataset.action==='medicine-back'){selectedMedicineId='';render();return;}
+  if(action.dataset.action==='stock'){const med=state.medicines.find(m=>m.id===action.dataset.id);if(med){const n=Math.max(0,(Number(med.quantity)||0)+Number(action.dataset.change));med.quantity=String(n);await saveState();render();}return;}
+  if(action.dataset.action==='vaccine-done'){const v=state.vaccines.find(x=>x.id===action.dataset.id);if(v){v.status='completed';v.date=localDate();await saveState();render();toast('Vaccine date saved.');}return;}
+  if(action.dataset.action==='view-reading'){currentTab='records';recordsSection='vitals';familySection='';render();return;}
+  if(action.dataset.action==='scroll-settings'){setTimeout(()=>document.querySelector('#language')?.scrollIntoView({behavior:'smooth',block:'center'}),0);return;}
+  if(action.dataset.action==='dose') return markDose(action.dataset.med,action.dataset.time);
+  if(action.dataset.action==='dose-status') return setDoseStatus(action.dataset.med,action.dataset.time,action.dataset.status);
+  if(action.dataset.action==='undo-dose') return undoDose(action.dataset.med,action.dataset.time);
+  if(action.dataset.action==='lock') return lockVault();
+  if(action.dataset.action==='backup') return backup();
+  if(action.dataset.action==='print') return printSummary();
+  if(action.dataset.action==='open-doc') return openDocument(action.dataset.id);
+  if(action.dataset.action==='switch-profile'){state.activeProfileId=action.dataset.id;await saveState();render();return;}
+  if(action.dataset.action==='archive-med'){const med=state.medicines.find(m=>m.id===action.dataset.id);if(med){med.archived=!med.archived;selectedMedicineId='';await saveState();render();toast(med.archived?'Medicine course completed.':'Medicine moved to active.');}return;}
+  if(action.dataset.action==='delete-reading'){state.readings=state.readings.filter(r=>r.id!==action.dataset.id);await saveState();render();return;}
+  if(action.dataset.action==='delete-doc'){state.documents=state.documents.filter(d=>d.id!==action.dataset.id);await saveState();render();return;}
+});
+app.addEventListener('submit',e=>{if(e.target.id==='data-form'){e.preventDefault();submitModal(e.target);return;}if(e.target.id==='search-form'){e.preventDefault();searchQuery=String(new FormData(e.target).get('query')||'');render();}});
+app.addEventListener('change',async e=>{
+  if(e.target.id==='profile-switch'){state.activeProfileId=e.target.value;familySection='';selectedMedicineId='';await saveState();render();}
+  if(e.target.id==='language'){state.settings.lang=e.target.value;await saveState();render();}
+  if(e.target.id==='theme'){state.settings.theme=e.target.value;await saveState();render();}
+  if(e.target.dataset.action==='restore'&&e.target.files?.[0]) await restore(e.target.files[0]);
+  if(e.target.dataset.action==='dose-choice'&&e.target.value){await setDoseStatus(e.target.dataset.med,e.target.dataset.time,e.target.value);}
+});
+async function boot() {
+  if('serviceWorker' in navigator && location.protocol!=='file:') navigator.serviceWorker.register('./service-worker.js').catch(()=>{});
+  let envelope=null; try{envelope=JSON.parse(localStorage.getItem(DB_KEY)||'null');}catch{}
+  app.innerHTML=`<section class="splash-screen"><div class="splash-mark">+</div><h1>SehatGuard</h1><p>Your family’s health, in one place.</p><span class="loading-track"><i></i></span></section>`;
+  setTimeout(()=>welcomeView(envelope),650);
+  setInterval(()=>{
+    if(!state||!('Notification' in window)||Notification.permission!=='granted')return;
+    const now=new Date(),minute=`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+    for(const item of todayDoses()) if(item.time===minute&&!item.action) new Notification('SehatGuard',{body:'Aaj ke kaam check karein.',tag:`${item.medicine.id}-${localDate()}-${minute}`});
+  },30000);
+}
+boot();

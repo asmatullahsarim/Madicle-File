@@ -1,0 +1,96 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const { webcrypto } = require('node:crypto');
+
+const memory = new Map();
+const localStorage = {getItem:key=>memory.get(key)??null,setItem:(key,value)=>memory.set(key,String(value)),removeItem:key=>memory.delete(key)};
+const app={innerHTML:'',addEventListener(){}};
+const toast={textContent:'',className:''};
+const form={addEventListener(){}};
+const document={querySelector:selector=>selector==='#app'?app:selector==='#toast'?toast:form,createElement:()=>({click(){},set href(v){},set download(v){}})};
+const context={
+  console,crypto:webcrypto,document,localStorage,window:{localStorage,crypto:webcrypto},navigator:{},location:{protocol:'http:'},
+  setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},
+  btoa:value=>Buffer.from(value,'binary').toString('base64'),atob:value=>Buffer.from(value,'base64').toString('binary'),
+  Notification:undefined,Intl,Date,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,Blob,FileReader:undefined,
+};
+vm.createContext(context);
+const source=fs.readFileSync('app.js','utf8')+`\n;globalThis.__test={set:(s,k,salt)=>{state=s;vaultKey=k;vaultSalt=salt;},defaultState,deriveKey,encryptState,decryptEnvelope,render,setDoseStatus,undoDose,getState:()=>state,getHTML:()=>app.innerHTML};`;
+vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;`,context);
+
+(async()=>{
+  const secret='qa-only-passphrase';
+  const salt=webcrypto.getRandomValues(new Uint8Array(16));
+  const key=await context.__test.deriveKey(secret,salt);
+  const state=context.__test.defaultState('QA profile','Self');
+  const profileId=state.activeProfileId;
+  const medicine={id:'med-1',profileId,name:'QA medicine',dose:'1 tablet',times:['08:00'],quantity:'5',frequency:'Daily',archived:false};
+  state.medicines.push(medicine);
+  context.__test.set(state,key,salt);
+
+  await context.__test.encryptState();
+  const envelope=JSON.parse(localStorage.getItem('sehatguard.encrypted.v1'));
+  assert.equal(envelope.version,1);
+  assert.equal(JSON.stringify(envelope).includes('QA profile'),false,'vault ciphertext must not expose profile names');
+  const opened=await context.__test.decryptEnvelope(envelope,secret);
+  assert.equal(opened.state.profiles[0].name,'QA profile');
+  await assert.rejects(()=>context.__test.decryptEnvelope(envelope,'wrong-passphrase'));
+
+  await context.__test.setDoseStatus('med-1','08:00','taken');
+  assert.equal(context.__test.getState().medicines[0].quantity,'4','taken dose decrements stock once');
+  await context.__test.undoDose('med-1','08:00');
+  assert.equal(context.__test.getState().medicines[0].quantity,'5','undo restores stock');
+  await context.__test.setDoseStatus('med-1','08:00','later');
+  assert.equal(context.__test.getState().doses.at(-1).status,'later');
+  await context.__test.setDoseStatus('med-1','08:00','skipped');
+  assert.equal(context.__test.getState().doses.at(-1).status,'skipped');
+
+  context.__test.getState().readings.push({id:'read-1',profileId,type:'Blood sugar',value:'103',unit:'mg/dL',time:new Date().toISOString()});
+  context.__test.render();
+  assert.match(app.innerHTML,/theme-mint/,'default theme is applied');
+  assert.match(app.innerHTML,/Next medicines/);
+  assert.match(app.innerHTML,/Add a reading/);
+  assert.match(app.innerHTML,/QA profile/);
+  assert.equal(context.__test.getHTML().includes('undefined'),false);
+  const religiousProfile=context.__test.defaultState('QA Muslim profile','Self','Islam');
+  assert.equal(religiousProfile.profiles[0].religion,'Islam');
+  context.__test.welcome(null);
+  assert.match(app.innerHTML,/Continue with email/);
+  assert.match(app.innerHTML,/Continue with Google/);
+  assert.match(app.innerHTML,/Continue as guest/);
+  context.__test.onboarding(null,'email');
+  assert.match(app.innerHTML,/type="email"/);
+  assert.match(app.innerHTML,/Password \/ vault passphrase/);
+  assert.match(app.innerHTML,/Religion \(optional\)/);
+  assert.match(app.innerHTML,/Prefer not to say \/ not selected/);
+  context.__test.getState().settings.theme='lavender';
+  context.__test.setTab('family');
+  context.__test.set(context.__test.getState(),key,salt);
+  context.__test.render();
+  assert.match(app.innerHTML,/id="theme"/);
+  assert.match(app.innerHTML,/option value="lavender" selected/);
+  assert.match(app.innerHTML,/Family overview/);
+  assert.match(app.innerHTML,/Emergency card aur SOS/);
+  assert.match(app.innerHTML,/Caregiver handover/);
+  context.__test.setFamilySection('vaccines');
+  context.__test.render();
+  assert.match(app.innerHTML,/Clinic-confirmed schedule/);
+  context.__test.setFamilySection('growth');
+  context.__test.render();
+  assert.match(app.innerHTML,/Growth measurements/);
+  context.__test.setFamilySection('doctor-summary');
+  context.__test.render();
+  assert.match(app.innerHTML,/Choose what to include/);
+  context.__test.setFamilySection('');
+  context.__test.setTab('medicines');
+  context.__test.render();
+  assert.match(app.innerHTML,/Today’s schedule/);
+  context.__test.quickAdd();
+  assert.match(app.innerHTML,/quick-sheet-grid/);
+  console.log('PASS: AES-GCM vault round-trip and wrong-passphrase rejection');
+  console.log('PASS: dose taken/skip/later actions, stock decrement, and undo');
+  console.log('PASS: welcome, email entry, theme settings, and dashboard render smoke checks');
+  console.log('PASS: family overview, vaccination, growth, doctor summary, medicine list, and quick-add render checks');
+  console.log('PASS: optional religion selection is available during profile setup and saved on the profile');
+})().catch(error=>{console.error(error);process.exitCode=1;});
