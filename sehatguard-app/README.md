@@ -23,13 +23,13 @@ The GitHub Actions workflow at `.github/workflows/sehatguard-android-apk.yml` bu
 - Expanded medicine entry (strength, dose, meal note, schedule, dates, stock, refill and expiry), active/completed courses, dose taken/skip/later records, undo and stock adjustment
 - Vitals entry for blood pressure, sugar, temperature, weight, height, oxygen and pulse; readings and a simple recent trend
 - Visit and appointment notes
-- Local report attachments (up to 1 MB each)
+- Local report attachments (PDF/JPG/PNG, up to 700 KB each), with in-app preview and doctor description/instructions
 - Records tabs for vitals, reports, visits and labs
 - Family tools: emergency card and call links, emergency contacts, vaccine records, growth measurements, health expenses, private notes, caregiver handover and doctor summary
 - Quick-add sheet for readings, medicines, reports, visits, symptoms and water logs
 - Search across medicines, readings, reports and visits
 - Encrypted backup export and restore
-- English and Roman Urdu labels
+- Device-language auto-detection (Urdu selects Roman Urdu; other device locales currently use English), with manual English and Roman Urdu selection. Date and number formatting follows the device locale.
 - Branded loading screen and welcome screen with guest, email and Google options
 - Local email profile setup and device-local vault unlock
 - Five saved appearance themes: Mint Care, Ocean Blue, Lavender, Soft Rose and Night
