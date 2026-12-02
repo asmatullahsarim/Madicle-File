@@ -1,0 +1,16 @@
+{
+  "name": "sehatguard-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SehatGuard offline-first family health organizer Android wrapper",
+  "scripts": {
+    "copy:web": "mkdir -p www && cp app.js styles.css index.html manifest.webmanifest service-worker.js icon.svg www/"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.0.0",
+    "@capacitor/core": "9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.0.0"
+  }
+}

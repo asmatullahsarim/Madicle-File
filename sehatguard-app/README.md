@@ -12,6 +12,10 @@ python3 -m http.server 8765
 
 Open `http://localhost:8765`. On first launch, create a passphrase. The browser stores the vault encrypted with AES-GCM; the passphrase is not stored. Use a local secure browser context such as `localhost` so Web Crypto is available.
 
+## Build Android APK
+
+The GitHub Actions workflow at `.github/workflows/sehatguard-android-apk.yml` builds a debug APK on pushes to `main` that change this app, and supports manual runs. After a successful run, download `SehatGuard-debug-apk` from the workflow run's **Artifacts** section. This is a debug-signed installable APK for testing; a Play Store release still needs a private release keystore and final release QA.
+
 ## Included in this prototype
 
 - Family profiles and profile switching
@@ -33,7 +37,7 @@ Open `http://localhost:8765`. On first launch, create a passphrase. The browser 
 
 ## Production and platform limits
 
-This is a browser prototype, not a native Android APK. Email profiles only unlock the encrypted vault on the current device; there is no remote account, password reset, or cross-device sync. Google sign-in is a visual entry option and needs an OAuth provider configuration before it can authenticate users. Browser notifications are best-effort while the app is open; they do not replace Android scheduled reminders. Per-profile access locks, Urdu-script RTL, Android Keystore/Room storage, caregiver sharing permissions, Drive backup and production Android packaging are not implemented. Vaccine dates must come from a child's clinic or health worker; the prototype does not generate a schedule. Growth readings are stored without percentiles or diagnosis. Do not use this prototype as the only record for clinical care.
+This remains an offline-first browser app wrapped in an Android WebView; the local AES-GCM vault is not migrated to Android Keystore/Room. Email profiles only unlock the vault on the current device; there is no remote account, password reset, or cross-device sync. Google sign-in is a visual entry option and needs an OAuth provider configuration before it can authenticate users. Browser notifications are best-effort while the app is open; they do not replace Android scheduled reminders. Per-profile access locks, Urdu-script RTL, caregiver sharing permissions, Drive backup and production release signing are not implemented. Vaccine dates must come from a child's clinic or health worker; the prototype does not generate a schedule. Growth readings are stored without percentiles or diagnosis. Do not use this prototype as the only record for clinical care.
 
 ## QA
 
