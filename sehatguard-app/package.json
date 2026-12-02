@@ -4,11 +4,12 @@
   "private": true,
   "description": "SehatGuard offline-first family health organizer Android wrapper",
   "scripts": {
-    "copy:web": "mkdir -p www && cp app.js styles.css index.html manifest.webmanifest service-worker.js icon.svg www/"
+    "copy:web": "mkdir -p www && cp app.js styles.css index.html manifest.webmanifest service-worker.js icon.svg www/ && mkdir -p www/pdfjs && cp node_modules/pdfjs-dist/legacy/build/pdf.mjs node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs www/pdfjs/"
   },
   "dependencies": {
     "@capacitor/android": "8.6.3",
-    "@capacitor/core": "8.6.3"
+    "@capacitor/core": "8.6.3",
+    "pdfjs-dist": "5.4.149"
   },
   "devDependencies": {
     "@capacitor/cli": "8.6.3"

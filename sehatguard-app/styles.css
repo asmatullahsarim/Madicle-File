@@ -275,3 +275,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .hero h2 { font-size:25px; }
   .tab { font-size:12px; }
 }
+
+.choice-group { margin:0; padding:0; border:0; }
+.choice-group legend { padding:0 0 8px; font-weight:650; }
+.choice-grid { display:flex; flex-wrap:wrap; gap:8px; }
+.choice-grid label { position:relative; flex:1 1 110px; }
+.choice-grid label input { position:absolute; inset:0; opacity:0; cursor:pointer; margin:0; }
+.choice-grid label span { display:grid; place-items:center; min-height:48px; text-align:center; padding:8px; border:1px solid var(--line); border-radius:12px; background:var(--paper,white); }
+.choice-grid input:checked + span { background:#d4f2ea; border-color:#087b68; color:#073e35; }
+.choice-grid input:focus-visible + span { outline:2px solid #087b68; outline-offset:2px; }
+.restore-confirm { width:min(420px,calc(100% - 32px)); padding:22px; border:1px solid #d4e5df; border-radius:20px; color:#173a38; }
+.restore-confirm::backdrop { background:#142e2b99; }
+.confirm-actions,.pdf-controls { display:flex; flex-wrap:wrap; gap:10px; }
+.confirm-actions button { flex:1; }
+.pdf-pages canvas { display:block; max-width:100%; height:auto; margin:0 auto 12px; background:white; }
+.pdf-controls { justify-content:center; }
