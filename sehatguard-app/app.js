@@ -212,9 +212,74 @@ async function encryptState() {
   const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv},vaultKey,encoder.encode(JSON.stringify(state)));
   await persistEnvelope({version:1,...(state.settings.guest?{guestKey:vaultKey}:{}),salt:toBase64(vaultSalt),iv:toBase64(iv),ciphertext:toBase64(new Uint8Array(ciphertext))});
 }
+const drivePlugin=()=>window.Capacitor?.Plugins?.DriveSync;
+let driveAuthorized=false;
+let driveQueue=Promise.resolve();
+let driveTimer;
+function drivePortable(envelope) {
+  return JSON.stringify({app:'SehatGuard',version:1,createdAt:new Date().toISOString(),encryptedVault:envelope});
+}
+function queueDriveSync(immediate=false) {
+  if(!state?.settings?.driveSync) return;
+  clearTimeout(driveTimer);
+  const sync=()=>{
+    driveQueue=driveQueue.then(async()=>{
+      const envelope=storedEnvelope();
+      const plugin=drivePlugin();
+      if(!plugin||!state?.settings?.driveSync||!envelope||envelope.guestKey) return;
+      await plugin.connect({silent:true});
+      await plugin.upload({backup:drivePortable(envelope)});
+      driveAuthorized=true;
+      toast('Encrypted backup saved to Google Drive.');
+    }).catch(()=>{
+      driveAuthorized=false;
+      toast('Saved on this device. Open Settings and reconnect Drive to sync.');
+    });
+  };
+  if(immediate) sync();
+  else driveTimer=setTimeout(sync,1200);
+}
+async function connectDrive({restoreOnly=false}={}) {
+  const plugin=drivePlugin();
+  if(!plugin) return toast('Google Drive sync is available in the Android app.');
+  try {
+    await plugin.connect();
+    driveAuthorized=true;
+    if(restoreOnly||!state) {
+      const {backup}=await plugin.latest();
+      if(!backup) return toast('No Life Care backup was found in this Google account.');
+      await restore(new Blob([backup]));
+      return;
+    }
+    if(state.settings.guest) {
+      const secret=window.prompt('Create a passphrase to encrypt your Google Drive backups. Keep it for restoring on another phone.');
+      if(!secret||secret.length<8) return toast('Use at least 8 characters for Drive backup.');
+      if(window.prompt('Confirm the backup passphrase')!==secret) return toast('The passphrases did not match.');
+      const salt=crypto.getRandomValues(new Uint8Array(16));
+      const key=await deriveKey(secret,salt);
+      const before={key:vaultKey,salt:vaultSalt,secret:passphrase};
+      vaultKey=key;vaultSalt=salt;passphrase=secret;
+      delete state.settings.guest;
+      state.settings.driveSync=true;
+      if(!await saveState()) {
+        vaultKey=before.key;vaultSalt=before.salt;passphrase=before.secret;
+        state.settings.guest=true;delete state.settings.driveSync;
+        return;
+      }
+    } else {
+      state.settings.driveSync=true;
+      if(!await saveState()) return;
+    }
+    modal=null;
+    render();
+    queueDriveSync(true);
+  } catch {
+    toast('Google Drive could not connect. Check the account and app authorization.');
+  }
+}
 let saveQueue=Promise.resolve();
 function saveState() {
-  saveQueue=saveQueue.then(encryptState).then(()=>true).catch(error=>{ console.error(error); toast('Save nahi ho saka. Attachment chhoti karein ya device storage check karein.'); return false; });
+  saveQueue=saveQueue.then(encryptState).then(()=>{queueDriveSync();return true;}).catch(error=>{ console.error(error); toast('Save nahi ho saka. Attachment chhoti karein ya device storage check karein.'); return false; });
   return saveQueue;
 }
 async function decryptEnvelope(envelope,secret) {
@@ -493,7 +558,7 @@ function renderRecords() {
   return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${escapeHtml(active().name)}</p><h2>Health Records</h2></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}${body}`;
 }
 function renderFamily() {
-  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="primary-button" data-action="cloud-backup">Save backup to Drive or device</button><button class="secondary-button" data-action="backup">${t('export')}</button><button class="secondary-button" type="button" data-action="choose-backup">${t('import')}</button><input type="file" id="backup-file" accept=".sgbackup,application/json" data-action="restore" hidden /></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme"><span aria-hidden="true">◐</span> App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock" ${state.settings.guest?'disabled':''}><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">${state.settings.guest?'Device unlock is available for passphrase vaults.':'On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.'}</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
+  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="primary-button" data-auth="google">Connect Google Drive / Sync now</button><button class="secondary-button" data-action="restore-drive">Restore from Google Drive</button><button class="secondary-button" data-action="disconnect-drive">Pause Drive sync</button><button class="secondary-button" data-action="cloud-backup">Save backup to Drive or device</button><button class="secondary-button" data-action="backup">${t('export')}</button><button class="secondary-button" type="button" data-action="choose-backup">${t('import')}</button><input type="file" id="backup-file" accept=".sgbackup,application/json" data-action="restore" hidden /></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme"><span aria-hidden="true">◐</span> App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock" ${state.settings.guest?'disabled':''}><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">${state.settings.guest?'Device unlock is available for passphrase vaults.':'On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.'}</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
   if(familySection==='search') return renderSearch();
   if(familySection==='emergency') return renderEmergency();
   if(familySection==='vaccines') return renderVaccines();
@@ -575,7 +640,7 @@ function openModal(kind, record=null) {
     symptom:{title:'Add symptom note',body:`<div class="field"><label for="symptom">Symptom or observation</label><input id="symptom" name="title" required /></div><div class="field"><label for="symptom-time">Date and time</label><input id="symptom-time" name="date" type="datetime-local" value="${localDateTimeValue()}" required /></div><div class="field"><label for="symptom-severity">Self-described severity</label><select id="symptom-severity" name="severity"><option>Not rated</option><option>Mild</option><option>Moderate</option><option>Severe</option></select></div><div class="field full"><label for="symptom-note">Note</label><textarea id="symptom-note" name="note"></textarea></div><p class="modal-note field full">This is a personal note, not symptom triage or medical advice.</p>`},
     water:{title:'Log water',body:`<div class="field"><label for="water-amount">Amount</label><input id="water-amount" name="amount" type="number" min="1" required placeholder="250" /></div><div class="field"><label for="water-unit">Unit</label><select id="water-unit" name="unit"><option>ml</option><option>cup</option></select></div><div class="field"><label for="water-time">Time</label><input id="water-time" name="time" type="time" /></div><p class="modal-note field full">Water log only; the app does not set a personal fluid target.</p>`},
   };
-  if(kind==='document') {
+  if(kind==='document' && !driveAuthorized) {
     configs.document.body=configs.document.body.replace(/<div class="field full"><label for="doc-file">.*?<\/small><\/div>/,
       '<div class="notice field full"><strong>Google account required for report files</strong><p>You can save the report details on this device. File upload requires a connected Google account.</p><button type="button" class="secondary-button" data-auth="google">Connect Google account</button></div>');
   }
@@ -665,8 +730,18 @@ async function submitModal(form) {
     Object.assign(active(),{name:String(data.get('name')).trim(),relation:String(data.get('relation')||''),religion:String(data.get('religion')||''),bloodGroup:String(data.get('bloodGroup')||''),dateOfBirth:String(data.get('dateOfBirth')||''),allergies:String(data.get('allergies')||''),conditions:String(data.get('conditions')||'')});
   } else if(kind==='document') {
     const file=data.get('file');
-    if(file?.size) return toast('Connect Google before uploading a report file.');
-    applyRecord({title:String(data.get('title')).trim(),category:String(data.get('category')),date:String(data.get('date')||localDate()),note:String(data.get('note')||''),doctor:String(data.get('doctor')||'').trim(),description:String(data.get('description')||'').trim(),instructions:String(data.get('instructions')||'').trim(),fileName:original?.fileName||'',fileData:original?.fileData||''});
+    let fileData=original?.fileData||'';
+    let fileName=original?.fileName||'';
+    if(file?.size) {
+      if(!driveAuthorized||!state.settings.driveSync) return toast('Connect Google before uploading a report file.');
+      const types={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg'};
+      const type=types[file.name.split('.').pop().toLowerCase()];
+      if(!type||file.size>8*1024*1024) return toast('Choose a PDF, JPG or PNG up to 8 MB.');
+      fileData=`data:${type};base64,${toBase64(new Uint8Array(await file.arrayBuffer()))}`;
+      fileName=file.name;
+      if(!state||active().id!==profileId) return;
+    }
+    applyRecord({title:String(data.get('title')).trim(),category:String(data.get('category')),date:String(data.get('date')||localDate()),note:String(data.get('note')||''),doctor:String(data.get('doctor')||'').trim(),description:String(data.get('description')||'').trim(),instructions:String(data.get('instructions')||'').trim(),fileName,fileData});
   } else if(kind==='vaccine') {
     state.vaccines.push({id:uid(),profileId,name:String(data.get('name')).trim(),dose:String(data.get('dose')||''),dueDate:String(data.get('dueDate')||''),date:String(data.get('date')||''),source:String(data.get('source')||''),batch:String(data.get('batch')||''),status:data.get('date')?'completed':'due',createdAt:new Date().toISOString()});
   } else if(kind==='growth') {
@@ -776,7 +851,7 @@ async function restore(file) {
     const unlocked=await decryptEnvelope(backup.encryptedVault,secret);
     if(!await confirmRestore(`${unlocked.state.profiles.length} profile(s) and ${unlocked.state.readings.length} reading(s) will replace this device vault. Continue?`))return;
     await deviceUnlockPlugin()?.disable();
-    state=unlocked.state;normalizeState();delete state.settings.guest;vaultKey=unlocked.key;vaultSalt=unlocked.salt;passphrase=secret;await encryptState();render();toast('Encrypted backup restore ho gaya.');
+    state=unlocked.state;normalizeState();delete state.settings.guest;delete state.settings.driveSync;vaultKey=unlocked.key;vaultSalt=unlocked.salt;passphrase=secret;await encryptState();render();toast('Encrypted backup restore ho gaya.');
   } catch(error){console.error(error);toast('Backup open nahi hua. Passphrase ya file check karein.');}
 }
 async function openDocument(id) {
@@ -846,7 +921,7 @@ app.addEventListener('click',async e=>{
     if(auth.dataset.auth==='back') return welcomeView(storedEnvelope());
     if(auth.dataset.auth==='guest') {const envelope=storedEnvelope();if(envelope?.guestKey)return openGuest(envelope).catch(()=>toast('Unable to open guest records.'));return envelope?onboardingView(envelope,'guest'):guestNameView();}
     if(auth.dataset.auth==='email') return onboardingView(storedEnvelope(),'email');
-    if(auth.dataset.auth==='google') return toast('Google sign-in is not connected in this build. You can continue on this device.');
+    if(auth.dataset.auth==='google') return connectDrive();
   }
   const day=e.target.closest('[data-overview-day]');
   if(day){overviewDate=day.dataset.overviewDay;render();return;}
@@ -885,6 +960,8 @@ app.addEventListener('click',async e=>{
   if(action.dataset.action==='dose-status') return setDoseStatus(action.dataset.med,action.dataset.time,action.dataset.status);
   if(action.dataset.action==='undo-dose') return undoDose(action.dataset.med,action.dataset.time);
   if(action.dataset.action==='lock') return lockVault();
+  if(action.dataset.action==='restore-drive') return connectDrive({restoreOnly:true});
+  if(action.dataset.action==='disconnect-drive'){state.settings.driveSync=false;driveAuthorized=false;clearTimeout(driveTimer);await drivePlugin()?.disconnect();await saveState();render();return;}
   if(action.dataset.action==='cloud-backup') return backup(true);
   if(action.dataset.action==='backup') return backup();
   if(action.dataset.action==='print') return printSummary();

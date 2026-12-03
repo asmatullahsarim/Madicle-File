@@ -51,6 +51,8 @@ jobs:
       - name: Add Android screen lock integration
         run: |
           cp native/*.java android/app/src/main/java/com/sehatguard/familyhealth/
+          sed -i '/<\/application>/i\    <activity android:name=".DriveConsentActivity" android:exported="false" />' android/app/src/main/AndroidManifest.xml
+          echo "dependencies { implementation 'com.google.android.gms:play-services-auth:22.0.0' }" >> android/app/build.gradle
           sed -i '/<application/i\    <uses-permission android:name="android.permission.USE_BIOMETRIC" />' android/app/src/main/AndroidManifest.xml
 
       - name: Sync app assets
