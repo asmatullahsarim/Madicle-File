@@ -222,11 +222,60 @@ function defaultState(profileName,relation,religion='') {
     settings:{lang:'auto',simpleMode:false,quietHours:false},
   };
 }
+const deviceUnlockPlugin=()=>window.Capacitor?.Plugins?.DeviceUnlock;
+let deviceAuthBusy=false;
+function syncDeviceUnlockButtons() {
+  const plugin=deviceUnlockPlugin();
+  if(!plugin) return;
+  const buttons=[...document.querySelectorAll('[data-device-unlock]')];
+  if(!buttons.length) return;
+  void plugin.status().then(status=>{
+    for(const button of buttons) {
+      const setup=button.dataset.deviceUnlock==='settings';
+      button.hidden=setup?!status.available&&!status.enabled:!status.enabled;
+      if(setup) {
+        button.dataset.enabled=String(status.enabled);
+        button.textContent=status.enabled?'Disable device unlock':'Enable fingerprint or screen lock';
+      }
+    }
+  }).catch(()=>{});
+}
+async function handleDeviceUnlock(button) {
+  const plugin=deviceUnlockPlugin();
+  if(!plugin || deviceAuthBusy) return;
+  deviceAuthBusy=true;
+  button.disabled=true;
+  try {
+    if(button.dataset.deviceUnlock==='settings') {
+      if(!state || !passphrase) return;
+      if(button.dataset.enabled==='true') await plugin.disable();
+      else await plugin.enable({secret:passphrase});
+      syncDeviceUnlockButtons();
+      return;
+    }
+    const envelope=storedEnvelope();
+    if(!envelope || state) return;
+    const {secret}=await plugin.unlock();
+    const unlocked=await decryptEnvelope(envelope,secret);
+    if(state || storedEnvelope()?.ciphertext!==envelope.ciphertext) return;
+    state=unlocked.state;
+    vaultKey=unlocked.key;
+    vaultSalt=unlocked.salt;
+    passphrase=secret;
+    render();
+  } catch {
+    toast('Device unlock did not complete. You can use your vault passphrase.');
+  } finally {
+    deviceAuthBusy=false;
+    button.disabled=false;
+  }
+}
+const deviceUnlockButton='<button type="button" class="primary-button" data-device-unlock="unlock" hidden>Unlock with fingerprint or screen lock</button>';
 function welcomeView(existing) {
   app.innerHTML=`<section class="welcome-screen"><div class="welcome-card">
     <div class="welcome-brand"><div class="brand-mark">+</div><div><h1>SehatGuard</h1><p>Family health, kept private</p></div></div>
     <div class="welcome-copy"><p class="eyebrow">Your family’s health, in one place</p><h2>Care starts with a simple record.</h2><p>Keep medicines, readings and important files together on this device.</p></div>
-    <div class="auth-options">
+    <div class="auth-options">${existing?deviceUnlockButton:''}
       <button class="primary-button auth-button" data-auth="email">Continue with email</button>
       <button class="google-button auth-button" data-auth="google"><span class="google-mark" aria-hidden="true">G</span>Continue with Google</button>
       <div class="auth-divider"><span>or</span></div>
@@ -236,13 +285,14 @@ function welcomeView(existing) {
     ${existing?'<p class="existing-vault-note">This device already has a vault. Choose guest or email to unlock it.</p>':''}
   </div></section>`;
   localizeAppMarkup();
+  syncDeviceUnlockButtons();
 }
 function onboardingView(existing, mode='guest') {
   const emailMode=mode==='email';
   app.innerHTML=`<section class="lock-screen"><div class="lock-card">
     <div class="brand"><div class="brand-mark">+</div><div><h1>SehatGuard</h1><p>Family health, kept private</p></div></div>
     <button class="back-link" type="button" data-auth="back">← Back to sign-in options</button>
-    <h2 style="margin:18px 0 6px">${existing?'Unlock your health vault':emailMode?'Create your email profile':'Create your guest profile'}</h2>
+    ${existing?deviceUnlockButton:''}<h2 style="margin:18px 0 6px">${existing?'Unlock your health vault':emailMode?'Create your email profile':'Create your guest profile'}</h2>
     <p>${existing?(emailMode?'Enter the email and vault password saved on this device.':'Enter the passphrase you chose on this device.'):emailMode?'Your email is saved only inside this device’s encrypted vault. This preview does not use a remote account server.':'Continue without an account. Your private vault will stay on this device.'}</p>
     <form id="vault-form" class="form">
       ${emailMode?`<div class="field full"><label for="email">Email address</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="120" placeholder="you@example.com" /></div>`:''}
@@ -256,6 +306,7 @@ function onboardingView(existing, mode='guest') {
     </form>
   </div></section>`;
   localizeAppMarkup();
+  syncDeviceUnlockButtons();
   document.querySelector('#vault-form').addEventListener('submit',async e=>{
     e.preventDefault(); const data=new FormData(e.currentTarget); const secret=String(data.get('secret')||'');
     try {
@@ -378,7 +429,7 @@ function renderRecords() {
   return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${active().name}</p><h2>${t('records')}</h2><p>Vitals, reports, visits and lab results.</p></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}${body}`;
 }
 function renderFamily() {
-  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><label class="secondary-button" style="display:grid;place-items:center;cursor:pointer">${t('import')}<input type="file" accept=".sgbackup,application/json" data-action="restore" /></label></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme">App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock"><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">On Android, turning the screen off locks the vault. Use your vault passphrase to reopen it.</small></div></article>`);
+  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><label class="secondary-button" style="display:grid;place-items:center;cursor:pointer">${t('import')}<input type="file" accept=".sgbackup,application/json" data-action="restore" /></label></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme">App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock"><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
   if(familySection==='search') return renderSearch();
   if(familySection==='emergency') return renderEmergency();
   if(familySection==='vaccines') return renderVaccines();
@@ -419,6 +470,7 @@ function render() {
   const view=currentTab==='today'?renderToday():currentTab==='medicines'?renderMedicines():currentTab==='records'?renderRecords():renderFamily();
   app.innerHTML=appShell(view);
   localizeAppMarkup();
+  syncDeviceUnlockButtons();
 }
 function pushNavigation() {
   const next={currentTab,familySection,recordsSection,selectedMedicineId,recordsMode,recordsMonth,recordsDay,recordsYear};
@@ -563,6 +615,7 @@ async function restore(file) {
     const secret=window.prompt('Backup restore karne ke liye vault passphrase enter karein:'); if(!secret)return;
     const unlocked=await decryptEnvelope(backup.encryptedVault,secret);
     if(!await confirmRestore(`${unlocked.state.profiles.length} profile(s) and ${unlocked.state.readings.length} reading(s) will replace this device vault. Continue?`))return;
+    await deviceUnlockPlugin()?.disable();
     state=unlocked.state;vaultKey=unlocked.key;vaultSalt=unlocked.salt;passphrase=secret;await encryptState();render();toast('Encrypted backup restore ho gaya.');
   } catch(error){console.error(error);toast('Backup open nahi hua. Passphrase ya file check karein.');}
 }
@@ -626,6 +679,8 @@ function printSummary() {
   const w=window.open(); if(!w)return toast('Browser ne print window block ki.');w.document.write(notes);w.document.close();
 }
 app.addEventListener('click',async e=>{
+  const deviceButton=e.target.closest('[data-device-unlock]');
+  if(deviceButton) return handleDeviceUnlock(deviceButton);
   const auth=e.target.closest('[data-auth]');
   if(auth){
     if(auth.dataset.auth==='back') return welcomeView(storedEnvelope());
