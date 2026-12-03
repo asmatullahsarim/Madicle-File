@@ -1,6 +1,6 @@
 // Bump this value whenever the bundled app shell changes so Android WebViews
 // discard an older cached app.js/styles.css after an APK update.
-const CACHE = 'sehatguard-shell-v8';
+const CACHE = 'sehatguard-shell-v9';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon.svg'];
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
