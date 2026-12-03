@@ -34,6 +34,26 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private boolean backPending;
+
+    @Override
+    public void onBackPressed() {
+        if (backPending) return;
+        backPending = true;
+        getBridge().getWebView().evaluateJavascript("window.lifeCareBack?.() === true", handled -> {
+            if ("true".equals(handled) || isFinishing()) {
+                backPending = false;
+                return;
+            }
+            new android.app.AlertDialog.Builder(this)
+                .setTitle("Exit Life Care?")
+                .setNegativeButton("No", null)
+                .setPositiveButton("Yes", (dialog, which) -> finish())
+                .setOnDismissListener(dialog -> backPending = false)
+                .show();
+        });
+    }
+
     @Override
     public void onDestroy() {
         unregisterReceiver(screenLock);

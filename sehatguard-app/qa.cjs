@@ -25,7 +25,7 @@ const workerSource=fs.readFileSync('service-worker.js','utf8');
 assert.match(indexSource,/name="viewport" content="[^"]*width=device-width[^"]*interactive-widget=resizes-content/,'mobile viewport tracks device width and keyboard resizing');
 assert.match(styleSource,/min-height:100dvh/,'app uses the current device viewport height');
 assert.match(styleSource,/max-height:calc\(100dvh - env\(safe-area-inset-top\)\)/,'mobile modal fits the keyboard-adjusted screen height');
-assert.match(workerSource,/sehatguard-shell-v11/,'new APK forces an updated offline app shell into cache');
+assert.match(workerSource,/sehatguard-shell-v12/,'new APK forces an updated offline app shell into cache');
 assert.match(source,/window\.matchMedia\?\.\('\(min-width: 761px\) and \(pointer: fine\)'\)/,'mobile forms do not auto-open the keyboard on modal launch');
 vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;globalThis.__test.openModal=openModal;globalThis.__test.submitModal=submitModal;globalThis.__test.setRecordsSection=(v)=>recordsSection=v;globalThis.__test.setRecordsMode=(v)=>recordsMode=v;globalThis.__test.reconcileMissedDoses=reconcileMissedDoses;globalThis.__test.performanceSummary=performanceSummary;`,context);
 
@@ -120,7 +120,7 @@ vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__te
   assert.equal(context.__test.getState().readings.at(-1).value,'120','reading submit persists a typed value');
   assert.equal(new Date(context.__test.getState().readings.at(-1).time).getTime(),new Date(readingTime).getTime(),'reading submit persists the selected date/time');
   context.__test.openModal('document');
-  assert.match(app.innerHTML,/accept="\.pdf,\.jpg,\.jpeg,\.png/,'report picker accepts files rather than directories');
+  assert.doesNotMatch(app.innerHTML,/id="doc-file"/,'report attachment picker is gated before Google authorization');
   assert.match(app.innerHTML,/Doctor’s instructions/,'report form captures clinician guidance');
   await context.__test.submitModal({dataset:{kind:'document'},values:{title:'QA report',category:'Other',date:'2026-12-02',doctor:'Clinic',description:'Review result',instructions:'Follow up in one month',note:'',file:''}});
   assert.equal(context.__test.getState().documents.at(-1).description,'Review result','report description is persisted');

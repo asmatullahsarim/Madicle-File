@@ -325,3 +325,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .shell .modal-head,.shell .modal .form-actions { background:var(--surface); }
 .shell :is(.care-tile,.record-row) > :last-child { flex-shrink:0; }
 .shell .record-row .secondary-button { margin-inline-start:auto; }
+
+.shell .topbar { justify-content:space-between; }
+.topbar > [data-family-view="settings"] { background:var(--teal); color:white; font-size:24px; }
+.back-link { min-height:48px; padding:8px 14px; font-size:17px; font-weight:700; border:1px solid var(--line); border-radius:12px; background:var(--surface-soft); color:var(--teal-dark); margin-bottom:10px; }
+.settings-row { gap:16px; margin-block:18px; }
+.settings-row .field { gap:8px; }
+[data-action="choose-backup"] { min-height:48px; }
+@media (max-width:760px) {
+  .shell { padding-top:max(32px, env(safe-area-inset-top)); }
+}
