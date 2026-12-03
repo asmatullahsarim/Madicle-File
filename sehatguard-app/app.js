@@ -493,7 +493,7 @@ function renderRecords() {
   return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${escapeHtml(active().name)}</p><h2>Health Records</h2></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}${body}`;
 }
 function renderFamily() {
-  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><button class="secondary-button" type="button" data-action="choose-backup">${t('import')}</button><input type="file" id="backup-file" accept=".sgbackup,application/json" data-action="restore" hidden /></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme"><span aria-hidden="true">◐</span> App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock" ${state.settings.guest?'disabled':''}><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">${state.settings.guest?'Device unlock is available for passphrase vaults.':'On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.'}</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
+  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="primary-button" data-action="cloud-backup">Save backup to Drive or device</button><button class="secondary-button" data-action="backup">${t('export')}</button><button class="secondary-button" type="button" data-action="choose-backup">${t('import')}</button><input type="file" id="backup-file" accept=".sgbackup,application/json" data-action="restore" hidden /></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme"><span aria-hidden="true">◐</span> App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock" ${state.settings.guest?'disabled':''}><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">${state.settings.guest?'Device unlock is available for passphrase vaults.':'On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.'}</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
   if(familySection==='search') return renderSearch();
   if(familySection==='emergency') return renderEmergency();
   if(familySection==='vaccines') return renderVaccines();
@@ -715,12 +715,44 @@ async function undoDose(medId,time) {
   state.doses=state.doses.filter(d=>d!==dose);
   await saveState();render();toast('Dose action undo ho gaya.');
 }
-async function backup() {
-  await saveQueue;
-  const envelope=storedEnvelope(); if(!envelope)return toast('Backup abhi available nahi.');
-  if(envelope.guestKey)return toast('Guest records are stored on this device. Portable backup needs a passphrase vault.');
-  const blob=new Blob([JSON.stringify({app:'SehatGuard',version:1,createdAt:new Date().toISOString(),encryptedVault:envelope},null,2)],{type:'application/json'});
-  const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=`sehatguard-backup-${localDate()}.sgbackup`;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);toast('Encrypted backup download ho gaya.');
+let backupInProgress=false;
+async function backup(chooseDestination=false) {
+  if(backupInProgress) return;
+  backupInProgress=true;
+  try {
+    await saveQueue;
+    let envelope=storedEnvelope();
+    if(!state || !envelope) return toast('No backup is available.');
+    if(envelope.guestKey) {
+      const secret=window.prompt('Set a backup passphrase (at least 8 characters). You will need it to restore this backup.');
+      if(secret===null) return;
+      if(secret.length<8) return toast('Use at least 8 characters for your backup passphrase.');
+      if(window.prompt('Confirm your backup passphrase')!==secret) return toast('The passphrases did not match.');
+      const salt=crypto.getRandomValues(new Uint8Array(16));
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const snapshot=encoder.encode(JSON.stringify(state));
+      const key=await deriveKey(secret,salt);
+      const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,snapshot);
+      envelope={version:1,salt:toBase64(salt),iv:toBase64(iv),ciphertext:toBase64(new Uint8Array(encrypted))};
+    }
+    const portable=JSON.stringify({app:'SehatGuard',version:1,createdAt:new Date().toISOString(),encryptedVault:envelope});
+    const name=`Life-Care-${localDate()}.sgbackup`;
+    const picker=window.Capacitor?.Plugins?.CloudBackup;
+    if(chooseDestination && picker) {
+      const {saved}=await picker.save({backup:portable,name});
+      if(saved) toast('Encrypted backup saved to your selected location.');
+      return;
+    }
+    const blob=new Blob([portable],{type:'application/json'});
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);
+    link.download=name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    toast('Encrypted backup downloaded. You can upload it to Google Drive.');
+  } catch {
+    toast('Backup could not be saved. Please try again.');
+  } finally { backupInProgress=false; }
 }
 function confirmRestore(message) {
   const dialog=document.createElement('dialog');
@@ -744,7 +776,7 @@ async function restore(file) {
     const unlocked=await decryptEnvelope(backup.encryptedVault,secret);
     if(!await confirmRestore(`${unlocked.state.profiles.length} profile(s) and ${unlocked.state.readings.length} reading(s) will replace this device vault. Continue?`))return;
     await deviceUnlockPlugin()?.disable();
-    state=unlocked.state;vaultKey=unlocked.key;vaultSalt=unlocked.salt;passphrase=secret;await encryptState();render();toast('Encrypted backup restore ho gaya.');
+    state=unlocked.state;normalizeState();delete state.settings.guest;vaultKey=unlocked.key;vaultSalt=unlocked.salt;passphrase=secret;await encryptState();render();toast('Encrypted backup restore ho gaya.');
   } catch(error){console.error(error);toast('Backup open nahi hua. Passphrase ya file check karein.');}
 }
 async function openDocument(id) {
@@ -853,6 +885,7 @@ app.addEventListener('click',async e=>{
   if(action.dataset.action==='dose-status') return setDoseStatus(action.dataset.med,action.dataset.time,action.dataset.status);
   if(action.dataset.action==='undo-dose') return undoDose(action.dataset.med,action.dataset.time);
   if(action.dataset.action==='lock') return lockVault();
+  if(action.dataset.action==='cloud-backup') return backup(true);
   if(action.dataset.action==='backup') return backup();
   if(action.dataset.action==='print') return printSummary();
   if(action.dataset.action==='open-doc') return openDocument(action.dataset.id);
