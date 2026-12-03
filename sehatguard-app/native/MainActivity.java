@@ -14,6 +14,9 @@ public class MainActivity extends BridgeActivity {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
                 getBridge().getWebView().evaluateJavascript(
                     "window.dispatchEvent(new Event('sehatguard-screen-off'))", null);
+            } else if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                getBridge().getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new Event('sehatguard-device-unlocked'))", null);
             }
         }
     };
@@ -23,6 +26,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DeviceUnlock.class);
         super.onCreate(state);
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             registerReceiver(screenLock, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {

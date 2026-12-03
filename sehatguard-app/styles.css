@@ -315,3 +315,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .overview-days strong { display:block; }
 .overview-reading > strong { display:block; margin-block:4px; font-size:1.5rem; }
 .modal:has(form[data-kind="reading"]) .modal-head { background:var(--surface-soft); }
+
+.shell .topbar { justify-content:flex-start; flex-wrap:nowrap; }
+.shell .topbar .brand { min-width:0; }
+.shell .topbar .icon-button { flex:none; }
+.shell .search-form { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+.shell .search-form input { min-width:0; width:100%; }
+.shell .modal { color:var(--ink); background:var(--surface); }
+.shell .modal-head,.shell .modal .form-actions { background:var(--surface); }
+.shell :is(.care-tile,.record-row) > :last-child { flex-shrink:0; }
+.shell .record-row .secondary-button { margin-inline-start:auto; }

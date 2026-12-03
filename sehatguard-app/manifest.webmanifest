@@ -1,6 +1,6 @@
 {
-  "name": "SehatGuard Family Health Organizer",
-  "short_name": "SehatGuard",
+  "name": "Life Care Family Health Organizer",
+  "short_name": "Life Care",
   "description": "Private, offline-first family health records and reminders.",
   "start_url": "./",
   "display": "standalone",

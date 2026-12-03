@@ -25,7 +25,7 @@ const workerSource=fs.readFileSync('service-worker.js','utf8');
 assert.match(indexSource,/name="viewport" content="[^"]*width=device-width[^"]*interactive-widget=resizes-content/,'mobile viewport tracks device width and keyboard resizing');
 assert.match(styleSource,/min-height:100dvh/,'app uses the current device viewport height');
 assert.match(styleSource,/max-height:calc\(100dvh - env\(safe-area-inset-top\)\)/,'mobile modal fits the keyboard-adjusted screen height');
-assert.match(workerSource,/sehatguard-shell-v10/,'new APK forces an updated offline app shell into cache');
+assert.match(workerSource,/sehatguard-shell-v11/,'new APK forces an updated offline app shell into cache');
 assert.match(source,/window\.matchMedia\?\.\('\(min-width: 761px\) and \(pointer: fine\)'\)/,'mobile forms do not auto-open the keyboard on modal launch');
 vm.runInContext(source+`\n;globalThis.__test.welcome=welcomeView;globalThis.__test.onboarding=onboardingView;globalThis.__test.setTab=(v)=>currentTab=v;globalThis.__test.setFamilySection=(v)=>familySection=v;globalThis.__test.setMedicineFilter=(v)=>medicineFilter=v;globalThis.__test.quickAdd=openQuickSheet;globalThis.__test.openModal=openModal;globalThis.__test.submitModal=submitModal;globalThis.__test.setRecordsSection=(v)=>recordsSection=v;globalThis.__test.setRecordsMode=(v)=>recordsMode=v;globalThis.__test.reconcileMissedDoses=reconcileMissedDoses;globalThis.__test.performanceSummary=performanceSummary;`,context);
 

@@ -91,7 +91,7 @@ public class DeviceUnlock extends Plugin {
                 }
 
                 BiometricPrompt prompt = new BiometricPrompt.Builder(getActivity())
-                    .setTitle(setup ? "Enable SehatGuard device unlock" : "Unlock SehatGuard")
+                    .setTitle(setup ? "Enable Life Care device unlock" : "Unlock Life Care")
                     .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG
                         | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
                     .build();

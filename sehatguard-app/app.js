@@ -1,4 +1,4 @@
-/* SehatGuard offline-first prototype. Sensitive records stay in one AES-GCM encrypted local vault. */
+/* Life Care offline-first prototype. Sensitive records stay in one AES-GCM encrypted local vault. */
 const DB_KEY = 'sehatguard.encrypted.v1';
 const DB_NAME = 'sehatguard.encrypted.store';
 const app = document.querySelector('#app');
@@ -36,7 +36,7 @@ const copy = {
     secure: 'Encrypted local vault', language: 'Language', export: 'Encrypted backup', import: 'Restore backup',
     newMember: 'Add family member', change: 'Switch profile', settings: 'Family settings',
     save: 'Save', cancel: 'Cancel', markTaken: 'Taken', taken: 'Taken', snooze: 'Later',
-    print: 'Doctor summary', appName: 'SehatGuard', all: 'All records',
+    print: 'Doctor summary', appName: 'Life Care', all: 'All records',
   },
   ur: {
     today: 'Aaj', medicines: 'Dawaiyan', records: 'Records', family: 'Family',
@@ -49,7 +49,7 @@ const copy = {
     secure: 'Encrypted local vault', language: 'Zuban', export: 'Encrypted backup', import: 'Backup restore',
     newMember: 'Family member add karein', change: 'Profile badlein', settings: 'Family settings',
     save: 'Save karein', cancel: 'Wapas', markTaken: 'Le li', taken: 'Le li', snooze: 'Baad mein',
-    print: 'Doctor summary', appName: 'SehatGuard', all: 'Tamam records',
+    print: 'Doctor summary', appName: 'Life Care', all: 'Tamam records',
   },
 };
 const languageChoices = [['auto','Device language (automatic)'],['en','English'],['ur','Roman Urdu'],['es','Español'],['fr','Français'],['ar','العربية'],['hi','हिन्दी'],['bn','বাংলা'],['zh','中文'],['pt','Português'],['ru','Русский'],['id','Bahasa Indonesia'],['de','Deutsch'],['tr','Türkçe'],['ja','日本語']];
@@ -108,8 +108,8 @@ async function persistEnvelope(envelope) {
     try{localStorage.removeItem(DB_KEY);}catch{}
     return true;
   } catch(error) {
-    cachedEnvelope=envelope;
-    try{localStorage.setItem(DB_KEY,JSON.stringify(envelope));return true;}catch(storageError){throw storageError||error;}
+    if(envelope.guestKey) throw error;
+    try{localStorage.setItem(DB_KEY,JSON.stringify(envelope));cachedEnvelope=envelope;return true;}catch(storageError){throw storageError||error;}
   }
 }
 async function loadEnvelope() {
@@ -201,7 +201,7 @@ async function encryptState() {
   if (!state || !vaultKey || !vaultSalt) return;
   const iv=crypto.getRandomValues(new Uint8Array(12));
   const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv},vaultKey,encoder.encode(JSON.stringify(state)));
-  await persistEnvelope({version:1,salt:toBase64(vaultSalt),iv:toBase64(iv),ciphertext:toBase64(new Uint8Array(ciphertext))});
+  await persistEnvelope({version:1,...(state.settings.guest?{guestKey:vaultKey}:{}),salt:toBase64(vaultSalt),iv:toBase64(iv),ciphertext:toBase64(new Uint8Array(ciphertext))});
 }
 let saveQueue=Promise.resolve();
 function saveState() {
@@ -232,7 +232,7 @@ function syncDeviceUnlockButtons() {
   void plugin.status().then(status=>{
     for(const button of buttons) {
       const setup=button.dataset.deviceUnlock==='settings';
-      button.hidden=setup?!status.available&&!status.enabled:!status.enabled;
+      button.hidden=setup&&state?.settings.guest?true:setup?!status.available&&!status.enabled:!status.enabled;
       if(setup) {
         button.dataset.enabled=String(status.enabled);
         button.textContent=status.enabled?'Disable device unlock':'Enable fingerprint or screen lock';
@@ -273,7 +273,7 @@ async function handleDeviceUnlock(button) {
 const deviceUnlockButton='<button type="button" class="primary-button" data-device-unlock="unlock" hidden>Unlock with fingerprint or screen lock</button>';
 function welcomeView(existing) {
   app.innerHTML=`<section class="welcome-screen"><div class="welcome-card">
-    <div class="welcome-brand"><div class="brand-mark">+</div><div><h1>SehatGuard</h1><p>Family health, kept private</p></div></div>
+    <div class="welcome-brand"><div class="brand-mark">+</div><div><h1>Life Care</h1><p>Family health, kept private</p></div></div>
     <div class="welcome-copy"><p class="eyebrow">Your family’s health, in one place</p><h2>Care starts with a simple record.</h2><p>Keep medicines, readings and important files together on this device.</p></div>
     <div class="auth-options">${existing?deviceUnlockButton:''}
       <button class="primary-button auth-button" data-auth="email">Continue with email</button>
@@ -287,10 +287,37 @@ function welcomeView(existing) {
   localizeAppMarkup();
   syncDeviceUnlockButtons();
 }
+async function openGuest(envelope) {
+  const clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64(envelope.iv)},envelope.guestKey,fromBase64(envelope.ciphertext));
+  state=JSON.parse(decoder.decode(clear));
+  vaultKey=envelope.guestKey;
+  vaultSalt=fromBase64(envelope.salt);
+  render();
+}
+function guestNameView() {
+  app.innerHTML=`<section class="lock-screen"><div class="lock-card"><button class="back-link" data-auth="back">← Back</button><h2>Welcome to Life Care</h2><form id="guest-name-form" class="form"><label class="field full">Your name<input name="name" required maxlength="50" autocomplete="name"></label><div class="form-actions"><button class="primary-button">Continue</button></div></form></div></section>`;
+  document.querySelector('#guest-name-form').addEventListener('submit',async e=>{
+    e.preventDefault();
+    const name=String(new FormData(e.currentTarget).get('name')||'').trim();
+    if(!name||storedEnvelope()||deviceAuthBusy) return;
+    deviceAuthBusy=true;
+    try {
+      vaultKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+      vaultSalt=crypto.getRandomValues(new Uint8Array(16));
+      state=defaultState(name,'Self');
+      state.settings.guest=true;
+      await encryptState();
+      render();
+    } catch {
+      state=null; vaultKey=null; vaultSalt=null;
+      toast('Guest storage is unavailable on this device.');
+    } finally { deviceAuthBusy=false; }
+  });
+}
 function onboardingView(existing, mode='guest') {
   const emailMode=mode==='email';
   app.innerHTML=`<section class="lock-screen"><div class="lock-card">
-    <div class="brand"><div class="brand-mark">+</div><div><h1>SehatGuard</h1><p>Family health, kept private</p></div></div>
+    <div class="brand"><div class="brand-mark">+</div><div><h1>Life Care</h1><p>Family health, kept private</p></div></div>
     <button class="back-link" type="button" data-auth="back">← Back to sign-in options</button>
     ${existing?deviceUnlockButton:''}<h2 style="margin:18px 0 6px">${existing?'Unlock your health vault':emailMode?'Create your email profile':'Create your guest profile'}</h2>
     <p>${existing?(emailMode?'Enter the email and vault password saved on this device.':'Enter the passphrase you chose on this device.'):emailMode?'Your email is saved only inside this device’s encrypted vault. This preview does not use a remote account server.':'Continue without an account. Your private vault will stay on this device.'}</p>
@@ -334,7 +361,16 @@ function lockVault() {
   onboardingView(storedEnvelope());
 }
 window.addEventListener?.('sehatguard-screen-off',()=>{
-  if(state?.settings?.screenLock!==false && state) lockVault();
+  if(state && !state.settings.guest && state.settings.screenLock!==false) lockVault();
+});
+window.addEventListener?.('sehatguard-device-unlocked',async()=>{
+  const plugin=deviceUnlockPlugin();
+  const button=app.querySelector('[data-device-unlock="unlock"]');
+  if(!state && button && plugin && !deviceAuthBusy) {
+    try {
+      if((await plugin.status()).enabled && button.isConnected) await handleDeviceUnlock(button);
+    } catch {}
+  }
 });
 function normalizeState() {
   for(const key of ['medicines','doses','readings','appointments','documents','vaccines','growth','expenses','privateItems','careNotes','symptoms','water']) if(!Array.isArray(state[key])) state[key]=[];
@@ -345,13 +381,13 @@ function normalizeState() {
 }
 function appShell(content) {
   return `<div class="shell theme-${escapeHtml(state.settings.theme||'mint')}">
-    <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">${escapeHtml(active().name.slice(0,1).toUpperCase())}</div><div><h1>SehatGuard</h1><label class="sr-only" for="profile-switch">${t('profile')}</label><select id="profile-switch" class="profile-select" aria-label="${t('profile')}">${state.profiles.map(p=>`<option value="${escapeHtml(p.id)}" ${p.id===active().id?'selected':''}>${escapeHtml(p.name)}</option>`).join('')}</select></div></div><div class="top-actions"><button class="icon-button search-button" type="button" data-action="search" aria-label="Search records" title="Search">⌕</button><button class="icon-button" type="button" data-family-view="settings" aria-label="Settings" title="Settings">⚙</button></div>
-    </header>
+    <header class="topbar"><button class="icon-button" type="button" data-family-view="settings" aria-label="Settings" title="Settings">⚙</button><div class="brand"><div class="brand-mark" aria-hidden="true">${escapeHtml(active().name.slice(0,1).toUpperCase())}</div><div><h1>Life Care</h1><label class="sr-only" for="profile-switch">${t('profile')}</label><select id="profile-switch" class="profile-select" aria-label="${t('profile')}">${state.profiles.map(p=>`<option value="${escapeHtml(p.id)}" ${p.id===active().id?'selected':''}>${escapeHtml(p.name)}</option>`).join('')}</select></div></div>    </header>
+    ${(currentTab==='today'||currentTab==='records'||currentTab==='overview')?'<form class="search-form app-search" id="search-form"><input name="query" type="search" aria-label="Search records" placeholder="Search health records"><button type="submit" class="secondary-button">Search</button></form>':''}
     ${content}
     <nav class="tabs" aria-label="Main navigation">
       ${[['today','⌂'],['overview','▥'],['records','▤'],['family','♧']].map(([tab,icon])=>`<button class="tab ${currentTab===tab?'active':''}" data-tab="${tab}" aria-current="${currentTab===tab?'page':'false'}"><span class="tab-icon" aria-hidden="true">${icon}</span><span>${tab==='overview'?'Overview':tab==='today'?'Home':t(tab)}</span></button>`).join('')}
     </nav>
-  </div>${modal||''}`;
+  ${modal||''}</div>`;
 }
 function dueRow(item) {
   const status=item.action?.status;
@@ -377,7 +413,6 @@ function renderToday() {
   const progress=doses.length?Math.round(taken/doses.length*100):0;
   return `<section class="home-flow">
     <h2>Today's health</h2>
-    <form class="home-search search-form" id="search-form"><input name="query" type="search" aria-label="Search health records" placeholder="Search health records"><button class="secondary-button">Search</button></form>
     <article class="care-tile"><div><h3>Today's care</h3><strong>${doses.length?`${taken} of ${doses.length} doses taken`:'No doses scheduled'}</strong>${missed?`<p class="muted">Missed medicine record: ${missed}</p>`:''}</div><div class="care-ring" style="--progress:${progress}%" aria-label="${progress}% of doses taken"><span>${doses.length?progress+'%':'—'}</span></div></article>
     <button class="care-tile next-tile" data-tab="medicines"><span class="care-icon" aria-hidden="true">✚</span><span><small>Next medicine</small><strong>${next?fmtTime(next.time):'No upcoming dose today'}</strong>${next?`<small>${escapeHtml(next.medicine.name)}</small>`:''}</span><span aria-hidden="true">›</span></button>
     <div class="card-head"><h3>Latest readings</h3><button class="link-button" data-tab="overview">View all</button></div>
@@ -414,11 +449,11 @@ function renderMedicines() {
   return `<div class="section-title"><div><p class="eyebrow">${escapeHtml(active().name)}</p><h2>${t('medicines')}</h2><p>Medicine register · doses and refill tracking</p></div><button class="primary-button" data-modal="medicine">＋ ${t('medicine')}</button></div>
     <div class="subtabs"><button class="${medicineFilter==='active'?'selected':''}" data-med-filter="active">Active (${meds.filter(m=>!m.archived).length})</button><button class="${medicineFilter==='completed'?'selected':''}" data-med-filter="completed">Completed (${meds.filter(m=>m.archived).length})</button></div>
     <section class="grid">${medicineFilter==='active'?`<article class="card span-12"><div class="card-head"><div><h3>Today’s schedule</h3><p class="card-sub">Reminders appear while this preview is open.</p></div></div>${doses.length?`<div class="dose-list">${doses.map(dueRow).join('')}</div>`:`<div class="empty"><strong>${t('noDose')}</strong>${t('addFirst')}</div>`}</article>`:''}
-    <article class="card span-12"><div class="card-head"><div><h3>${medicineFilter==='active'?'Medicine diary':'Completed courses'}</h3><p class="card-sub">Use the schedule confirmed by your clinician.</p></div><span class="count">${shownMeds.length} ${medicineFilter}</span></div>${shownMeds.length?`<div class="record-list">${shownMeds.map(m=>`<div class="record-row"><div class="record-body"><button class="link-button" data-med-detail="${escapeHtml(m.id)}"><strong>${escapeHtml(m.name)}${m.strength?`, ${escapeHtml(m.strength)} ${escapeHtml(m.strengthUnit)}`:''}</strong></button><span>${escapeHtml(m.dose)} · ${(m.times||[]).map(fmtTime).join(', ')} · ${m.quantity?`${escapeHtml(m.quantity)} left`:''} · ${escapeHtml(m.meal||'')}</span></div><span class="tag">${escapeHtml(m.frequency||'Daily')}</span><button class="icon-button danger" data-action="archive-med" data-id="${escapeHtml(m.id)}" aria-label="Archive ${escapeHtml(m.name)}">×</button></div>`).join('')}</div>`:`<div class="empty">${medicineFilter==='active'?t('noMed'):'No completed medicine courses.'} ${t('addFirst')}</div>`}</article></section>`;
+    <article class="card span-12"><div class="card-head"><div><h3>${medicineFilter==='active'?'Medicine diary':'Completed courses'}</h3><p class="card-sub">Use the schedule confirmed by your clinician.</p></div><span class="count">${shownMeds.length} ${medicineFilter}</span></div>${shownMeds.length?`<div class="record-list">${shownMeds.map(m=>`<div class="record-row"><div class="record-body"><button class="link-button" data-med-detail="${escapeHtml(m.id)}"><strong>${escapeHtml(m.name)}${m.strength?`, ${escapeHtml(m.strength)} ${escapeHtml(m.strengthUnit)}`:''}</strong></button><span>${escapeHtml(m.dose)} · ${(m.times||[]).map(fmtTime).join(', ')} · ${m.quantity?`${escapeHtml(m.quantity)} left`:''} · ${escapeHtml(m.meal||'')}</span></div><span class="tag">${escapeHtml(m.frequency||'Daily')}</span><button class="secondary-button" data-action="archive-med" data-id="${escapeHtml(m.id)}">${m.archived?'Restore to active':'Complete'}</button></div>`).join('')}</div>`:`<div class="empty">${medicineFilter==='active'?t('noMed'):'No completed medicine courses.'} ${t('addFirst')}</div>`}</article></section>`;
 }
 function renderMedicineDetail(m) {
   const logs=state.doses.filter(d=>d.medId===m.id&&d.profileId===active().id).slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12);
-  return `<div class="section-title"><div><button class="back-link" data-action="medicine-back">← Medicines</button><h2>${escapeHtml(m.name)}</h2><p>${escapeHtml(m.strength||'')} ${escapeHtml(m.strengthUnit||'')} · ${escapeHtml(m.dose)}</p></div><button class="primary-button" data-action="archive-med" data-id="${escapeHtml(m.id)}">${m.archived?'Archived':'Complete course'}</button></div>
+  return `<div class="section-title"><div><button class="back-link" data-action="medicine-back">← Medicines</button><h2>${escapeHtml(m.name)}</h2><p>${escapeHtml(m.strength||'')} ${escapeHtml(m.strengthUnit||'')} · ${escapeHtml(m.dose)}</p></div><button class="primary-button" data-action="archive-med" data-id="${escapeHtml(m.id)}">${m.archived?'Restore to active':'Complete course'}</button></div>
     <section class="grid"><article class="card span-6"><h3>Schedule</h3><p>${escapeHtml(m.frequency||'Daily')} · ${(m.times||[]).map(fmtTime).join(', ')||'No times set'}</p><p class="muted">${escapeHtml(m.meal||'Meal instruction not set')}</p><p>Start: ${escapeHtml(m.startDate||'Not set')} · End: ${escapeHtml(m.endDate||'Not set')}</p></article><article class="card span-6"><h3>Stock & refill</h3><p><strong>${escapeHtml(m.quantity||'Not tracked')}</strong> remaining</p><p>Next refill: ${escapeHtml(m.refillDate||'Not set')}</p><p>Expiry: ${escapeHtml(m.expiry||'Not set')}</p><div class="tool-row"><button class="secondary-button" data-action="stock" data-id="${escapeHtml(m.id)}" data-change="-1">− 1</button><button class="secondary-button" data-action="stock" data-id="${escapeHtml(m.id)}" data-change="1">＋ 1</button></div></article><article class="card span-12"><h3>Dose history</h3>${logs.length?`<div class="record-list">${logs.map(d=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(d.date)} · ${escapeHtml(d.time)}</strong><span>${escapeHtml(d.status)}${d.recordedBy?` · ${escapeHtml(d.recordedBy)}`:''}</span></div></div>`).join('')}</div>`:`<div class="empty">Dose history will appear here after a scheduled dose is recorded.</div>`}</article><article class="card span-12"><h3>Clinician’s note</h3><p>${escapeHtml(m.note||'No note saved.')}</p><p class="muted">This log does not provide dosing advice.</p></article></section>`;
 }
 function renderRecords() {
@@ -443,10 +478,10 @@ function renderRecords() {
       ${filtered.length?`<div class="record-list">${filtered.map(d=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(d.title)}</strong><span>${escapeHtml(d.category)} · ${escapeHtml(d.date)}${d.doctor?` · ${escapeHtml(d.doctor)}`:''}</span>${d.description?`<span><strong>Doctor description:</strong> ${escapeHtml(d.description)}</span>`:''}${d.instructions?`<span><strong>Doctor instructions:</strong> ${escapeHtml(d.instructions)}</span>`:''}${d.fileName?`<span class="file-name">📎 ${escapeHtml(d.fileName)}</span>`:''}</div>${`<button class="secondary-button" data-action="open-doc" data-id="${escapeHtml(d.id)}">Open</button>`}<button class="icon-button danger" data-action="delete-doc" data-id="${escapeHtml(d.id)}" aria-label="Delete record">×</button></div>`).join('')}</div>`:`<div class="empty">${recordsSection==='labs'?'No lab reports saved yet.':'No reports saved yet.'} Add a PDF or photo for your records.</div>`}</article></section>`;
   }
   else body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Visits & appointments</h3><p class="card-sub">Doctor, clinic, date and notes.</p></div><button class="primary-button" data-modal="appointment">＋ Add visit</button></div>${visits.length?`<div class="record-list">${visits.map(a=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(a.title)}</strong><span>${escapeHtml(a.date)} ${escapeHtml(a.time||'')} · ${escapeHtml(a.place||'')}</span></div></div>`).join('')}</div>`:`<div class="empty">No visits saved. Add an appointment or follow-up.</div>`}<button class="secondary-button" style="width:100%;margin-top:14px" data-family-view="doctor-summary">Doctor summary</button></article></section>`;
-  return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${escapeHtml(active().name)}</p><h2>Health Records</h2></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}<form class="search-form" id="search-form"><input name="query" type="search" aria-label="Search records" placeholder="Search records"><button class="secondary-button">Search</button></form>${body}`;
+  return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${escapeHtml(active().name)}</p><h2>Health Records</h2></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}${body}`;
 }
 function renderFamily() {
-  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><label class="secondary-button" style="display:grid;place-items:center;cursor:pointer">${t('import')}<input type="file" accept=".sgbackup,application/json" data-action="restore" /></label></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme">App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock"><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
+  if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><label class="secondary-button" style="display:grid;place-items:center;cursor:pointer">${t('import')}<input type="file" accept=".sgbackup,application/json" data-action="restore" /></label></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme">App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock" ${state.settings.guest?'disabled':''}><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">${state.settings.guest?'Device unlock is available for passphrase vaults.':'On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.'}</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
   if(familySection==='search') return renderSearch();
   if(familySection==='emergency') return renderEmergency();
   if(familySection==='vaccines') return renderVaccines();
@@ -517,6 +552,9 @@ function openModal(kind) {
     symptom:{title:'Add symptom note',body:`<div class="field"><label for="symptom">Symptom or observation</label><input id="symptom" name="title" required /></div><div class="field"><label for="symptom-time">Date and time</label><input id="symptom-time" name="date" type="datetime-local" value="${localDateTimeValue()}" required /></div><div class="field"><label for="symptom-severity">Self-described severity</label><select id="symptom-severity" name="severity"><option>Not rated</option><option>Mild</option><option>Moderate</option><option>Severe</option></select></div><div class="field full"><label for="symptom-note">Note</label><textarea id="symptom-note" name="note"></textarea></div><p class="modal-note field full">This is a personal note, not symptom triage or medical advice.</p>`},
     water:{title:'Log water',body:`<div class="field"><label for="water-amount">Amount</label><input id="water-amount" name="amount" type="number" min="1" required placeholder="250" /></div><div class="field"><label for="water-unit">Unit</label><select id="water-unit" name="unit"><option>ml</option><option>cup</option></select></div><div class="field"><label for="water-time">Time</label><input id="water-time" name="time" type="time" /></div><p class="modal-note field full">Water log only; the app does not set a personal fluid target.</p>`},
   };
+  if(kind==='document' && state.settings.guest) {
+    configs.document.body='<div class="notice field full"><strong>Adding a report as a guest?</strong><p>Keep it on this device, or choose Google sign-in when available.</p><button type="button" class="secondary-button" data-auth="google">Continue with Google</button></div>'+configs.document.body;
+  }
   const config=configs[kind]; if(!config)return;
   modal=`<div class="modal-backdrop" data-close><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><h2 id="modal-title">${config.title}</h2><button class="icon-button" type="button" data-close aria-label="Close dialog">×</button></header><form class="form" id="data-form" data-kind="${kind}">${config.body}<div class="form-actions"><button type="button" class="secondary-button" data-close>${t('cancel')}</button><button type="submit" class="primary-button">${t('save')}</button></div></form></section></div>`;
   render();
@@ -634,6 +672,7 @@ async function undoDose(medId,time) {
 async function backup() {
   await saveQueue;
   const envelope=storedEnvelope(); if(!envelope)return toast('Backup abhi available nahi.');
+  if(envelope.guestKey)return toast('Guest records are stored on this device. Portable backup needs a passphrase vault.');
   const blob=new Blob([JSON.stringify({app:'SehatGuard',version:1,createdAt:new Date().toISOString(),encryptedVault:envelope},null,2)],{type:'application/json'});
   const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=`sehatguard-backup-${localDate()}.sgbackup`;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);toast('Encrypted backup download ho gaya.');
 }
@@ -718,7 +757,7 @@ function printSummary() {
   const readings=state.readings.filter(r=>r.profileId===active().id).sort((a,b)=>a.time.localeCompare(b.time));
   const meds=state.medicines.filter(m=>m.profileId===active().id&&!m.archived);
   const reports=state.documents.filter(d=>d.profileId===active().id);
-  const notes=`<html><head><title>SehatGuard doctor summary</title><style>body{font:16px Arial,sans-serif;padding:30px;color:#173a38}h1{font-size:24px}h2{margin-top:28px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}small{color:#555}</style></head><body><h1>SehatGuard — Health record summary</h1><p>Profile: ${escapeHtml(active().name)} · Generated: ${new Date().toLocaleString()}</p><p><small>Records supplied by the user. This summary is not a diagnosis or medical advice.</small></p><h2>Medicines</h2><table><tr><th>Name</th><th>Dose</th><th>Times</th></tr>${meds.map(m=>`<tr><td>${escapeHtml(m.name)}</td><td>${escapeHtml(m.dose)}</td><td>${m.times.map(fmtTime).join(', ')}</td></tr>`).join('')}</table><h2>Readings</h2><table><tr><th>Date</th><th>Type</th><th>Value</th><th>Note</th></tr>${readings.map(r=>`<tr><td>${new Date(r.time).toLocaleString()}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.value)} ${escapeHtml(r.unit)}</td><td>${escapeHtml([r.note,r.condition,r.referenceRange].filter(Boolean).join(' · '))}</td></tr>`).join('')}</table><h2>Reports and clinician guidance</h2>${reports.map(d=>`<article><h3>${escapeHtml(d.title)} · ${escapeHtml(d.date)}</h3><p>${escapeHtml(d.doctor||'')}</p><p><strong>Description:</strong> ${escapeHtml(d.description||'Not entered')}</p><p><strong>Instructions:</strong> ${escapeHtml(d.instructions||'Not entered')}</p></article>`).join('')}<p><small>Share this document only with someone you choose.</small></p><script>window.onload=()=>window.print()<\/script></body></html>`;
+  const notes=`<html><head><title>Life Care doctor summary</title><style>body{font:16px Arial,sans-serif;padding:30px;color:#173a38}h1{font-size:24px}h2{margin-top:28px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}small{color:#555}</style></head><body><h1>Life Care — Health record summary</h1><p>Profile: ${escapeHtml(active().name)} · Generated: ${new Date().toLocaleString()}</p><p><small>Records supplied by the user. This summary is not a diagnosis or medical advice.</small></p><h2>Medicines</h2><table><tr><th>Name</th><th>Dose</th><th>Times</th></tr>${meds.map(m=>`<tr><td>${escapeHtml(m.name)}</td><td>${escapeHtml(m.dose)}</td><td>${m.times.map(fmtTime).join(', ')}</td></tr>`).join('')}</table><h2>Readings</h2><table><tr><th>Date</th><th>Type</th><th>Value</th><th>Note</th></tr>${readings.map(r=>`<tr><td>${new Date(r.time).toLocaleString()}</td><td>${escapeHtml(r.type)}</td><td>${escapeHtml(r.value)} ${escapeHtml(r.unit)}</td><td>${escapeHtml([r.note,r.condition,r.referenceRange].filter(Boolean).join(' · '))}</td></tr>`).join('')}</table><h2>Reports and clinician guidance</h2>${reports.map(d=>`<article><h3>${escapeHtml(d.title)} · ${escapeHtml(d.date)}</h3><p>${escapeHtml(d.doctor||'')}</p><p><strong>Description:</strong> ${escapeHtml(d.description||'Not entered')}</p><p><strong>Instructions:</strong> ${escapeHtml(d.instructions||'Not entered')}</p></article>`).join('')}<p><small>Share this document only with someone you choose.</small></p><script>window.onload=()=>window.print()<\/script></body></html>`;
   const w=window.open(); if(!w)return toast('Browser ne print window block ki.');w.document.write(notes);w.document.close();
 }
 app.addEventListener('click',async e=>{
@@ -727,9 +766,9 @@ app.addEventListener('click',async e=>{
   const auth=e.target.closest('[data-auth]');
   if(auth){
     if(auth.dataset.auth==='back') return welcomeView(storedEnvelope());
-    if(auth.dataset.auth==='guest') return onboardingView(storedEnvelope(),'guest');
+    if(auth.dataset.auth==='guest') {const envelope=storedEnvelope();if(envelope?.guestKey)return openGuest(envelope).catch(()=>toast('Unable to open guest records.'));return envelope?onboardingView(envelope,'guest'):guestNameView();}
     if(auth.dataset.auth==='email') return onboardingView(storedEnvelope(),'email');
-    if(auth.dataset.auth==='google') return toast('Google sign-in abhi configure nahi. Guest ya email vault use karein.');
+    if(auth.dataset.auth==='google') return toast('Google sign-in is not connected in this build. You can continue on this device.');
   }
   const day=e.target.closest('[data-overview-day]');
   if(day){overviewDate=day.dataset.overviewDay;render();return;}
@@ -765,7 +804,7 @@ app.addEventListener('click',async e=>{
   if(action.dataset.action==='print') return printSummary();
   if(action.dataset.action==='open-doc') return openDocument(action.dataset.id);
   if(action.dataset.action==='switch-profile'){state.activeProfileId=action.dataset.id;await saveState();render();return;}
-  if(action.dataset.action==='archive-med'){const med=state.medicines.find(m=>m.id===action.dataset.id);if(med){med.archived=!med.archived;selectedMedicineId='';await saveState();render();toast(med.archived?'Medicine course completed.':'Medicine moved to active.');}return;}
+  if(action.dataset.action==='archive-med'){const med=state.medicines.find(m=>m.id===action.dataset.id);if(med){med.archived=!med.archived;if(!med.archived){medicineFilter='active';if(med.endDate&&med.endDate<localDate())med.endDate='';}selectedMedicineId='';await saveState();render();toast(med.archived?'Medicine course completed.':'Medicine moved to active.');}return;}
   if(action.dataset.action==='delete-reading'){state.readings=state.readings.filter(r=>r.id!==action.dataset.id);await saveState();render();return;}
   if(action.dataset.action==='delete-doc'){state.documents=state.documents.filter(d=>d.id!==action.dataset.id);await saveState();render();return;}
 });
@@ -791,14 +830,14 @@ app.addEventListener('change',async e=>{
 async function boot() {
   if('serviceWorker' in navigator && location.protocol!=='file:') navigator.serviceWorker.register('./service-worker.js').catch(()=>{});
   const envelope=await loadEnvelope();
-  app.innerHTML=`<section class="splash-screen"><div class="splash-mark">+</div><h1>SehatGuard</h1><p>Your family’s health, in one place.</p><span class="loading-track"><i></i></span></section>`;
+  app.innerHTML=`<section class="splash-screen"><div class="splash-mark">+</div><h1>Life Care</h1><p>Your family’s health, in one place.</p><span class="loading-track"><i></i></span></section>`;
   localizeAppMarkup();
-  setTimeout(()=>welcomeView(envelope),650);
+  setTimeout(()=>{if(envelope?.guestKey)void openGuest(envelope).catch(()=>toast('Unable to open guest records.'));else welcomeView(envelope);},650);
   setInterval(()=>{
     if(state && !modal && currentTab==='today' && !document.hidden && !['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName)) render();
     if(!state||!('Notification' in window)||Notification.permission!=='granted')return;
     const now=new Date(),minute=`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
-    for(const item of todayDoses()) if(item.time===minute&&!item.action) new Notification('SehatGuard',{body:'Aaj ke kaam check karein.',tag:`${item.medicine.id}-${localDate()}-${minute}`});
+    for(const item of todayDoses()) if(item.time===minute&&!item.action) new Notification('Life Care',{body:'Aaj ke kaam check karein.',tag:`${item.medicine.id}-${localDate()}-${minute}`});
   },30000);
 }
 boot();
