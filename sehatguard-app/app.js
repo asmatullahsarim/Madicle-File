@@ -137,7 +137,7 @@ const fmtTime = value => {
   const [h,m] = value.split(':').map(Number);
   return new Intl.DateTimeFormat(intlLocale(),{hour:'numeric',minute:'2-digit'}).format(new Date(2000,0,1,h,m));
 };
-const todayDoses = () => (state?.medicines || []).filter(m => m.profileId === active()?.id && !m.archived)
+const todayDoses = () => (state?.medicines || []).filter(m => m.profileId === active()?.id && !m.archived && (!m.startDate||m.startDate<=localDate()) && (!m.endDate||m.endDate>=localDate()))
   .flatMap(m => (m.times || []).map(time => ({medicine:m,time,doseDate:localDate(),action:findDose(m.id,time)})))
   .sort((a,b)=>a.time.localeCompare(b.time));
 const findDose = (medId,time) => state.doses.find(d => d.profileId === active()?.id && d.medId === medId && d.date === localDate() && d.time === time);
@@ -345,12 +345,11 @@ function normalizeState() {
 }
 function appShell(content) {
   return `<div class="shell theme-${escapeHtml(state.settings.theme||'mint')}">
-    <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">+</div><div><h1>SehatGuard</h1><p>Offline family health organizer</p></div></div>
-      <div class="top-actions"><button class="icon-button search-button" type="button" data-action="search" aria-label="Search records" title="Search">⌕</button><label class="sr-only" for="profile-switch">${t('profile')}</label><select id="profile-switch" class="profile-select" aria-label="${t('profile')}">${state.profiles.map(p=>`<option value="${escapeHtml(p.id)}" ${p.id===active().id?'selected':''}>${escapeHtml(p.name)}</option>`).join('')}</select><button class="icon-button" type="button" data-family-view="settings" aria-label="Settings" title="Settings">⚙</button></div>
+    <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">${escapeHtml(active().name.slice(0,1).toUpperCase())}</div><div><h1>SehatGuard</h1><label class="sr-only" for="profile-switch">${t('profile')}</label><select id="profile-switch" class="profile-select" aria-label="${t('profile')}">${state.profiles.map(p=>`<option value="${escapeHtml(p.id)}" ${p.id===active().id?'selected':''}>${escapeHtml(p.name)}</option>`).join('')}</select></div></div><div class="top-actions"><button class="icon-button search-button" type="button" data-action="search" aria-label="Search records" title="Search">⌕</button><button class="icon-button" type="button" data-family-view="settings" aria-label="Settings" title="Settings">⚙</button></div>
     </header>
     ${content}
     <nav class="tabs" aria-label="Main navigation">
-      ${[['today','◷'],['medicines','＋'],['records','▤'],['family','⌂']].map(([tab,icon])=>`<button class="tab ${currentTab===tab?'active':''}" data-tab="${tab}" aria-current="${currentTab===tab?'page':'false'}"><span class="tab-icon" aria-hidden="true">${icon}</span><span>${t(tab)}</span></button>`).join('')}
+      ${[['today','⌂'],['overview','▥'],['records','▤'],['family','♧']].map(([tab,icon])=>`<button class="tab ${currentTab===tab?'active':''}" data-tab="${tab}" aria-current="${currentTab===tab?'page':'false'}"><span class="tab-icon" aria-hidden="true">${icon}</span><span>${tab==='overview'?'Overview':tab==='today'?'Home':t(tab)}</span></button>`).join('')}
     </nav>
   </div>${modal||''}`;
 }
@@ -359,34 +358,52 @@ function dueRow(item) {
   const actionLabel=status==='taken'?'Taken':status==='missed'?'Missed':status==='skipped'?'Skipped':status==='later'?'Marked for later':t('markTaken');
   return `<div class="dose-row"><div class="dose-time">${fmtTime(item.time)}</div><div class="dose-body"><strong>${escapeHtml(item.medicine.name)}</strong><span>${escapeHtml(item.medicine.dose)} · ${escapeHtml(item.medicine.note||'As prescribed')}</span></div><div class="dose-actions"><button class="dose-action ${status==='taken'?'done':''}" data-action="dose-status" data-status="taken" data-med="${escapeHtml(item.medicine.id)}" data-time="${escapeHtml(item.time)}" ${status==='taken'?'disabled':''}>${status?escapeHtml(actionLabel):t('markTaken')}</button>${status?`<button class="text-action" data-action="undo-dose" data-med="${escapeHtml(item.medicine.id)}" data-time="${escapeHtml(item.time)}">Undo</button>`:`<select class="dose-more" aria-label="Other action for ${escapeHtml(item.medicine.name)}" data-action="dose-choice" data-med="${escapeHtml(item.medicine.id)}" data-time="${escapeHtml(item.time)}"><option value="">More</option><option value="later">Later</option><option value="skipped">Skip</option></select>`}</div></div>`;
 }
+function profileReadings() {
+  return state.readings.filter(r=>r.profileId===active().id)
+    .sort((a,b)=>b.time.localeCompare(a.time));
+}
+function latestByType(readings) {
+  return readings.filter((r,index)=>readings.findIndex(other=>other.type===r.type)===index);
+}
 function renderToday() {
   reconcileMissedDoses();
   const doses=todayDoses();
-  const performance=performanceSummary();
-  const readings=state.readings.filter(r=>r.profileId===active().id).slice().sort((a,b)=>b.time.localeCompare(a.time)).slice(0,3);
-  const nextAppointment=state.appointments.filter(a=>a.profileId===active().id&&a.date>=localDate()).sort((a,b)=>a.date.localeCompare(b.date))[0];
-  return `<section class="hero"><div><p class="eyebrow">${t('greeting')}</p><h2>Assalam-o-alaikum, ${escapeHtml(active().name)}</h2><p>Small steps keep your family’s records ready.</p></div><div class="hero-date"><strong>${new Intl.DateTimeFormat(intlLocale(),{weekday:'short',month:'short',day:'numeric'}).format(new Date())}</strong>${active().relation==='Self'?'Your profile':escapeHtml(active().relation)}</div></section>
-    <div class="notice"><strong>${t('privacy')}.</strong> ${t('privacyText')}</div>
-    ${doses.some(d=>d.action?.status==='missed')?`<div class="missed-notice" role="status"><strong>Missed medicine record</strong><span>${doses.filter(d=>d.action?.status==='missed').length} scheduled dose(s) have passed without a record. Mark them taken only if you did take them.</span></div>`:''}
-    <section class="grid">
-      <article class="card span-12 performance-card"><div class="card-head"><div><h3>Health performance</h3><p class="card-sub">Medicine schedule recorded over the last 7 days</p></div><span class="performance-score">${performance.pct===null?'—':`${performance.pct}%`}</span></div>${performance.scheduled?performanceChart(performance.days):`<div class="empty">Add a daily medicine schedule to see your weekly adherence chart.</div>`}<p class="card-sub">${performance.taken} of ${performance.scheduled} due doses recorded as taken. This is a tracking summary, not a health rating.</p></article>
-      <article class="card span-8"><div class="card-head"><div><h3>${t('next')}</h3><p class="card-sub">Scheduled for today · ${doses.length} ${doses.length===1?'dose':'doses'}</p></div><span class="count">${doses.filter(d=>d.action?.status==='taken').length}/${doses.length} done</span></div>
-        ${doses.length?`<div class="dose-list">${doses.map(dueRow).join('')}</div>`:`<div class="empty"><strong>${t('noDose')}</strong>Add a medicine schedule whenever you are ready.</div>`}
-      </article>
-      <article class="card span-4"><div class="card-head"><div><h3>${t('quick')}</h3><p class="card-sub">${t('quickSub')}</p></div></div><div class="quick-grid">
-        <button class="quick-action" data-modal="reading"><span aria-hidden="true">⌁</span>${t('reading')}</button>
-        <button class="quick-action" data-modal="medicine"><span aria-hidden="true">＋</span>${t('medicine')}</button>
-        <button class="quick-action" data-modal="appointment"><span aria-hidden="true">▦</span>${t('appointment')}</button>
-        <button class="quick-action" data-modal="document"><span aria-hidden="true">▤</span>${t('record')}</button>
-      </div></article>
-      <article class="card span-8"><div class="card-head"><div><h3>${t('recent')}</h3><p class="card-sub">Most recent values saved for ${escapeHtml(active().name)}</p></div><button class="secondary-button" data-tab="records">View all</button></div>
-        ${readings.length?`<div class="stat-row">${readings.map(r=>`<div class="stat"><small>${escapeHtml(r.type)} · ${new Date(r.time).toLocaleDateString()}</small><strong>${escapeHtml(r.value)} <small>${escapeHtml(r.unit)}</small></strong></div>`).join('')}</div>${chartSvg(state.readings.filter(r=>r.profileId===active().id&&r.type===readings[0].type))}`:`<div class="empty"><strong>${t('noReading')}</strong>Use “Add a reading” to start a history.</div>`}
-      </article>
-      <article class="card span-4"><div class="card-head"><div><h3>Next appointment</h3><p class="card-sub">Keep visit details in one place</p></div></div>
-        ${nextAppointment?`<p><strong>${escapeHtml(nextAppointment.title)}</strong></p><p class="muted">${escapeHtml(nextAppointment.date)} ${escapeHtml(nextAppointment.time||'')}<br>${escapeHtml(nextAppointment.place||'')}</p>`:`<div class="empty"><strong>No visits planned</strong>Add an appointment when you have one.</div>`}
-        <button class="secondary-button" style="margin-top:12px;width:100%" data-modal="appointment">${t('appointment')}</button>
-      </article>
-    </section><button class="quick-fab" data-action="quick-add" aria-label="Quick add">＋</button>`;
+  const taken=doses.filter(d=>d.action?.status==='taken').length;
+  const missed=doses.filter(d=>d.action?.status==='missed').length;
+  const now=new Date();
+  const clock=localDateTimeValue(now).slice(11,16);
+  const next=doses.find(d=>d.time>=clock&&!['taken','skipped','missed'].includes(d.action?.status));
+  const latest=latestByType(profileReadings()).slice(0,3);
+  const progress=doses.length?Math.round(taken/doses.length*100):0;
+  return `<section class="home-flow">
+    <h2>Today's health</h2>
+    <form class="home-search search-form" id="search-form"><input name="query" type="search" aria-label="Search health records" placeholder="Search health records"><button class="secondary-button">Search</button></form>
+    <article class="care-tile"><div><h3>Today's care</h3><strong>${doses.length?`${taken} of ${doses.length} doses taken`:'No doses scheduled'}</strong>${missed?`<p class="muted">Missed medicine record: ${missed}</p>`:''}</div><div class="care-ring" style="--progress:${progress}%" aria-label="${progress}% of doses taken"><span>${doses.length?progress+'%':'—'}</span></div></article>
+    <button class="care-tile next-tile" data-tab="medicines"><span class="care-icon" aria-hidden="true">✚</span><span><small>Next medicine</small><strong>${next?fmtTime(next.time):'No upcoming dose today'}</strong>${next?`<small>${escapeHtml(next.medicine.name)}</small>`:''}</span><span aria-hidden="true">›</span></button>
+    <div class="card-head"><h3>Latest readings</h3><button class="link-button" data-tab="overview">View all</button></div>
+    ${latest.length?`<div class="latest-grid">${latest.map(r=>`<div class="latest-tile"><small>${escapeHtml(r.type)}</small><strong>${escapeHtml(r.value)}</strong><small>${escapeHtml(r.unit)}</small></div>`).join('')}</div>`:'<p class="muted">No readings for this profile yet.</p>'}
+    <button class="primary-button" data-modal="reading">＋ Add reading</button>
+    <div class="tool-row"><button class="secondary-button" data-modal="document">Upload report</button><button class="secondary-button" data-modal="appointment">Add visit</button></div>
+  </section>`;
+}
+let overviewDate='';
+function renderOverview() {
+  const day=overviewDate||localDate();
+  const selected=new Date(day+'T12:00:00');
+  const days=Array.from({length:7},(_,index)=>{
+    const d=new Date(selected);
+    d.setDate(d.getDate()+index-3);
+    return `<button type="button" data-overview-day="${localDate(d)}" aria-pressed="${localDate(d)===day}"><small>${d.toLocaleDateString(intlLocale(),{weekday:'short'})}</small><strong>${d.getDate()}</strong></button>`;
+  }).join('');
+  const readings=profileReadings();
+  const daily=latestByType(readings.filter(r=>localDate(new Date(r.time))===day));
+  return `<section class="home-flow"><h2>Health Overview</h2>
+    <label class="field"><span>Choose date</span><input type="date" id="overview-date" value="${escapeHtml(day)}"></label>
+    <div class="overview-days">${days}</div>
+    <button class="primary-button" data-modal="reading">＋ Add reading</button>
+    ${daily.map(r=>`<article class="latest-tile overview-reading"><h3>${escapeHtml(r.type)}</h3><strong>${escapeHtml(r.value)} <small>${escapeHtml(r.unit)}</small></strong>${chartSvg(readings.filter(p=>p.type===r.type&&p.unit===r.unit&&localDate(new Date(p.time))<=day&&/^-?\d+(?:\.\d+)?(?:\/\d+)?$/.test(p.value)))}</article>`).join('')||'<p class="muted">No readings for this date.</p>'}
+    <section class="card"><h3>Weekly medicine tracking</h3>${performanceChart(performanceSummary().days)}</section>
+  </section>`;
 }
 function renderMedicines() {
   const meds=state.medicines.filter(m=>m.profileId===active().id);
@@ -394,7 +411,7 @@ function renderMedicines() {
   const shownMeds=meds.filter(m=>medicineFilter==='completed'?m.archived:!m.archived);
   const selected=meds.find(m=>m.id===selectedMedicineId);
   if(selected) return renderMedicineDetail(selected);
-  return `<div class="section-title"><div><p class="eyebrow">${active().name}</p><h2>${t('medicines')}</h2><p>Medicine register · doses and refill tracking</p></div><button class="primary-button" data-modal="medicine">＋ ${t('medicine')}</button></div>
+  return `<div class="section-title"><div><p class="eyebrow">${escapeHtml(active().name)}</p><h2>${t('medicines')}</h2><p>Medicine register · doses and refill tracking</p></div><button class="primary-button" data-modal="medicine">＋ ${t('medicine')}</button></div>
     <div class="subtabs"><button class="${medicineFilter==='active'?'selected':''}" data-med-filter="active">Active (${meds.filter(m=>!m.archived).length})</button><button class="${medicineFilter==='completed'?'selected':''}" data-med-filter="completed">Completed (${meds.filter(m=>m.archived).length})</button></div>
     <section class="grid">${medicineFilter==='active'?`<article class="card span-12"><div class="card-head"><div><h3>Today’s schedule</h3><p class="card-sub">Reminders appear while this preview is open.</p></div></div>${doses.length?`<div class="dose-list">${doses.map(dueRow).join('')}</div>`:`<div class="empty"><strong>${t('noDose')}</strong>${t('addFirst')}</div>`}</article>`:''}
     <article class="card span-12"><div class="card-head"><div><h3>${medicineFilter==='active'?'Medicine diary':'Completed courses'}</h3><p class="card-sub">Use the schedule confirmed by your clinician.</p></div><span class="count">${shownMeds.length} ${medicineFilter}</span></div>${shownMeds.length?`<div class="record-list">${shownMeds.map(m=>`<div class="record-row"><div class="record-body"><button class="link-button" data-med-detail="${escapeHtml(m.id)}"><strong>${escapeHtml(m.name)}${m.strength?`, ${escapeHtml(m.strength)} ${escapeHtml(m.strengthUnit)}`:''}</strong></button><span>${escapeHtml(m.dose)} · ${(m.times||[]).map(fmtTime).join(', ')} · ${m.quantity?`${escapeHtml(m.quantity)} left`:''} · ${escapeHtml(m.meal||'')}</span></div><span class="tag">${escapeHtml(m.frequency||'Daily')}</span><button class="icon-button danger" data-action="archive-med" data-id="${escapeHtml(m.id)}" aria-label="Archive ${escapeHtml(m.name)}">×</button></div>`).join('')}</div>`:`<div class="empty">${medicineFilter==='active'?t('noMed'):'No completed medicine courses.'} ${t('addFirst')}</div>`}</article></section>`;
@@ -409,7 +426,7 @@ function renderRecords() {
   const readings=state.readings.filter(r=>r.profileId===active().id).slice().sort((a,b)=>b.time.localeCompare(a.time));
   const documents=state.documents.filter(d=>d.profileId===active().id);
   const visits=state.appointments.filter(a=>a.profileId===active().id).slice().sort((a,b)=>a.date.localeCompare(b.date));
-  const tabs=[['vitals','Vitals'],['reports','Reports'],['visits','Visits'],['labs','Labs']];
+  const tabs=[['vitals','Readings'],['reports','Reports'],['labs','Lab results'],['prescriptions','Prescriptions'],['visits','Visits']];
   const tabbar=`<div class="subtabs">${tabs.map(([id,label])=>`<button class="${recordsSection===id?'selected':''}" data-record-section="${id}">${label}</button>`).join('')}</div>`;
   let body='';
   if(recordsSection==='vitals') {
@@ -420,13 +437,13 @@ function renderRecords() {
     const dayList=recordsMode==='month'&&byDay.size?`<div class="day-picker"><strong>Dates with readings</strong><div>${[...byDay.entries()].sort((a,b)=>b[0].localeCompare(a[0])).map(([day,count])=>`<button class="day-chip ${recordsDay===day?'selected':''}" data-record-day-select="${day}">${new Intl.DateTimeFormat(intlLocale(),{day:'numeric',month:'short'}).format(new Date(`${day}T12:00:00`))}<small>${count} reading(s)</small></button>`).join('')}</div></div>`:'';
     body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Vitals</h3><p class="card-sub">Measurements are stored as entered, without interpretation.</p></div><button class="secondary-button" data-modal="reading">＋ Reading</button></div>${recordControls}${dayList}${filtered.length?`<div class="record-list">${filtered.map(r=>`<div class="record-row"><div class="record-body"><button class="link-button" data-action="view-reading" data-id="${escapeHtml(r.id)}"><strong>${escapeHtml(r.type)}: ${escapeHtml(r.value)} ${escapeHtml(r.unit)}</strong></button><span>${new Date(r.time).toLocaleString()} · ${escapeHtml(r.note||'No note')}${r.pulse?` · Pulse ${escapeHtml(r.pulse)}`:''}</span>${r.condition?`<span>Condition: ${escapeHtml(r.condition)}</span>`:''}${r.referenceRange?`<span>Reference: ${escapeHtml(r.referenceRange)}</span>`:''}</div><button class="icon-button danger" data-action="delete-reading" data-id="${escapeHtml(r.id)}" aria-label="Delete reading">×</button></div>`).join('')}</div>${chartSvg(filtered)}`:`<div class="empty"><strong>No readings for this date range</strong>Add a reading, or choose another day or month.</div>`}</article></section>`;
   }
-  else if(recordsSection==='reports'||recordsSection==='labs') {
-    const filtered=documents.filter(d=>recordsSection==='labs'?/lab|test/i.test(d.category):true);
+  else if(['reports','labs','prescriptions'].includes(recordsSection)) {
+    const filtered=documents.filter(d=>recordsSection==='labs'?/lab|test/i.test(d.category):recordsSection==='prescriptions'?/prescription/i.test(d.category):true);
     body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>${recordsSection==='labs'?'Labs':'Report vault'}</h3><p class="card-sub">Private files stay in this encrypted vault.</p></div><button class="primary-button" data-modal="document">＋ Add report</button></div>
-      ${filtered.length?`<div class="record-list">${filtered.map(d=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(d.title)}</strong><span>${escapeHtml(d.category)} · ${escapeHtml(d.date)}${d.doctor?` · ${escapeHtml(d.doctor)}`:''}</span>${d.description?`<span><strong>Doctor description:</strong> ${escapeHtml(d.description)}</span>`:''}${d.instructions?`<span><strong>Doctor instructions:</strong> ${escapeHtml(d.instructions)}</span>`:''}${d.fileName?`<span class="file-name">📎 ${escapeHtml(d.fileName)}</span>`:''}</div>${d.fileData?`<button class="secondary-button" data-action="open-doc" data-id="${escapeHtml(d.id)}">Open attachment</button>`:''}<button class="icon-button danger" data-action="delete-doc" data-id="${escapeHtml(d.id)}" aria-label="Delete record">×</button></div>`).join('')}</div>`:`<div class="empty">${recordsSection==='labs'?'No lab reports saved yet.':'No reports saved yet.'} Add a PDF or photo for your records.</div>`}</article></section>`;
+      ${filtered.length?`<div class="record-list">${filtered.map(d=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(d.title)}</strong><span>${escapeHtml(d.category)} · ${escapeHtml(d.date)}${d.doctor?` · ${escapeHtml(d.doctor)}`:''}</span>${d.description?`<span><strong>Doctor description:</strong> ${escapeHtml(d.description)}</span>`:''}${d.instructions?`<span><strong>Doctor instructions:</strong> ${escapeHtml(d.instructions)}</span>`:''}${d.fileName?`<span class="file-name">📎 ${escapeHtml(d.fileName)}</span>`:''}</div>${`<button class="secondary-button" data-action="open-doc" data-id="${escapeHtml(d.id)}">Open</button>`}<button class="icon-button danger" data-action="delete-doc" data-id="${escapeHtml(d.id)}" aria-label="Delete record">×</button></div>`).join('')}</div>`:`<div class="empty">${recordsSection==='labs'?'No lab reports saved yet.':'No reports saved yet.'} Add a PDF or photo for your records.</div>`}</article></section>`;
   }
   else body=`<section class="grid"><article class="card span-12"><div class="card-head"><div><h3>Visits & appointments</h3><p class="card-sub">Doctor, clinic, date and notes.</p></div><button class="primary-button" data-modal="appointment">＋ Add visit</button></div>${visits.length?`<div class="record-list">${visits.map(a=>`<div class="record-row"><div class="record-body"><strong>${escapeHtml(a.title)}</strong><span>${escapeHtml(a.date)} ${escapeHtml(a.time||'')} · ${escapeHtml(a.place||'')}</span></div></div>`).join('')}</div>`:`<div class="empty">No visits saved. Add an appointment or follow-up.</div>`}<button class="secondary-button" style="width:100%;margin-top:14px" data-family-view="doctor-summary">Doctor summary</button></article></section>`;
-  return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${active().name}</p><h2>${t('records')}</h2><p>Vitals, reports, visits and lab results.</p></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}${body}`;
+  return `<div class="section-title"><div>${recordsSection!=='vitals'?'<button class="back-link" data-action="records-back">← Records overview</button>':''}<p class="eyebrow">${escapeHtml(active().name)}</p><h2>Health Records</h2></div><button class="secondary-button" data-action="quick-add">＋ Quick add</button></div>${tabbar}<form class="search-form" id="search-form"><input name="query" type="search" aria-label="Search records" placeholder="Search records"><button class="secondary-button">Search</button></form>${body}`;
 }
 function renderFamily() {
   if(familySection==='settings') return familyBack('Settings',`<article class="card span-12"><h3>Privacy & backup</h3><p class="muted">Encrypted local vault · AES-GCM 256-bit. Passphrase cannot be recovered if forgotten.</p><div class="tool-row"><button class="secondary-button" data-action="backup">${t('export')}</button><label class="secondary-button" style="display:grid;place-items:center;cursor:pointer">${t('import')}<input type="file" accept=".sgbackup,application/json" data-action="restore" /></label></div><div class="settings-row"><div class="field"><label for="language">${t('language')}</label><select id="language">${languageChoices.map(([code,name])=>`<option value="${code}" ${state.settings.lang===code?'selected':''}>${name}</option>`).join('')}</select><small class="modal-note">Phone language: ${escapeHtml(navigator.language||'en')}. Some detailed help text may still be English.</small></div><div class="field"><label for="theme">App theme</label><select id="theme"><option value="mint" ${state.settings.theme==='mint'?'selected':''}>Mint Care</option><option value="ocean" ${state.settings.theme==='ocean'?'selected':''}>Ocean Blue</option><option value="lavender" ${state.settings.theme==='lavender'?'selected':''}>Lavender</option><option value="rose" ${state.settings.theme==='rose'?'selected':''}>Soft Rose</option><option value="dark" ${state.settings.theme==='dark'?'selected':''}>Night</option></select></div></div><div class="field"><label for="screen-lock">Device screen lock</label><select id="screen-lock"><option value="on" ${state.settings.screenLock!==false?'selected':''}>On</option><option value="off" ${state.settings.screenLock===false?'selected':''}>Off</option></select><small class="modal-note">On Android, turning the screen off locks the vault. Use device unlock or your vault passphrase to reopen it.</small><button type="button" class="secondary-button" data-device-unlock="settings" hidden>Enable device unlock</button></div></article>`);
@@ -467,7 +484,7 @@ function performanceChart(days) {
 function render() {
   if (!state) return;
   normalizeState();
-  const view=currentTab==='today'?renderToday():currentTab==='medicines'?renderMedicines():currentTab==='records'?renderRecords():renderFamily();
+  const view=currentTab==='today'?renderToday():currentTab==='overview'?renderOverview():currentTab==='medicines'?renderMedicines():currentTab==='records'?renderRecords():renderFamily();
   app.innerHTML=appShell(view);
   localizeAppMarkup();
   syncDeviceUnlockButtons();
@@ -714,6 +731,8 @@ app.addEventListener('click',async e=>{
     if(auth.dataset.auth==='email') return onboardingView(storedEnvelope(),'email');
     if(auth.dataset.auth==='google') return toast('Google sign-in abhi configure nahi. Guest ya email vault use karein.');
   }
+  const day=e.target.closest('[data-overview-day]');
+  if(day){overviewDate=day.dataset.overviewDay;render();return;}
   const tab=e.target.closest('[data-tab]'); if(tab){pushNavigation();currentTab=tab.dataset.tab;familySection='';selectedMedicineId='';modal=null;render();return;}
   const familyView=e.target.closest('[data-family-view]'); if(familyView){pushNavigation();currentTab='family';familySection=familyView.dataset.familyView;modal=null;render();return;}
   const recordSection=e.target.closest('[data-record-section]'); if(recordSection){pushNavigation();recordsSection=recordSection.dataset.recordSection;render();return;}
@@ -750,8 +769,9 @@ app.addEventListener('click',async e=>{
   if(action.dataset.action==='delete-reading'){state.readings=state.readings.filter(r=>r.id!==action.dataset.id);await saveState();render();return;}
   if(action.dataset.action==='delete-doc'){state.documents=state.documents.filter(d=>d.id!==action.dataset.id);await saveState();render();return;}
 });
-app.addEventListener('submit',async e=>{if(e.target.id==='data-form'){e.preventDefault();try{await submitModal(e.target);}catch(error){console.error(error);toast('Record save nahi hua. Date, file aur device storage check karein.');}return;}if(e.target.id==='search-form'){e.preventDefault();searchQuery=String(new FormData(e.target).get('query')||'');render();}});
+app.addEventListener('submit',async e=>{if(e.target.id==='data-form'){e.preventDefault();try{await submitModal(e.target);}catch(error){console.error(error);toast('Record save nahi hua. Date, file aur device storage check karein.');}return;}if(e.target.id==='search-form'){e.preventDefault();searchQuery=String(new FormData(e.target).get('query')||'');if(currentTab!=='family'||familySection!=='search')pushNavigation();currentTab='family';familySection='search';render();}});
 app.addEventListener('change',async e=>{
+  if(e.target.id==='overview-date'&&e.target.value){overviewDate=e.target.value;render();return;}
   if(e.target.name==='type' && e.target.form?.dataset.kind==='reading') {
     updateReadingFields(e.target.form,e.target.value);
     return;
@@ -775,6 +795,7 @@ async function boot() {
   localizeAppMarkup();
   setTimeout(()=>welcomeView(envelope),650);
   setInterval(()=>{
+    if(state && !modal && currentTab==='today' && !document.hidden && !['INPUT','SELECT','TEXTAREA','BUTTON'].includes(document.activeElement?.tagName)) render();
     if(!state||!('Notification' in window)||Notification.permission!=='granted')return;
     const now=new Date(),minute=`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
     for(const item of todayDoses()) if(item.time===minute&&!item.action) new Notification('SehatGuard',{body:'Aaj ke kaam check karein.',tag:`${item.medicine.id}-${localDate()}-${minute}`});

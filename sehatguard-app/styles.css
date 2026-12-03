@@ -290,3 +290,28 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .confirm-actions button { flex:1; }
 .pdf-pages canvas { display:block; max-width:100%; height:auto; margin:0 auto 12px; background:white; }
 .pdf-controls { justify-content:center; }
+
+.shell.theme-mint { --bg:#fafbf9; --surface:#fff; --surface-soft:#eaf3f1; --ink:#142523; --teal:#216658; --teal-dark:#184d42; --teal-light:#d5e9e4; --line:#d4e3df; }
+.brand .profile-select { min-height:36px; max-width:min(42vw,220px); background:transparent; border-color:transparent; padding-inline:0 8px; }
+.home-flow { display:grid; gap:14px; max-width:640px; margin-inline:auto; }
+.home-flow h2,.home-flow h3,.home-flow p { margin:0; }
+.home-flow .card-head { margin:4px 0 0; }
+.home-search { margin:0; }
+.care-tile,.latest-tile { border:1px solid var(--line); background:var(--surface-soft); border-radius:18px; padding:14px; }
+.care-tile { display:flex; align-items:center; justify-content:space-between; gap:12px; text-align:start; }
+.care-tile strong,.next-tile small,.latest-tile small { display:block; }
+.care-ring { flex:none; width:76px; height:76px; border-radius:50%; display:grid; place-items:center; background:conic-gradient(var(--teal) var(--progress),var(--line) 0); }
+.care-ring span { background:var(--surface); border-radius:50%; width:59px; height:59px; display:grid; place-items:center; font-weight:700; }
+.next-tile > :nth-child(2) { flex:1; }
+.next-tile strong { font-size:1.2rem; }
+.care-icon { background:var(--teal-light); color:var(--teal-dark); border-radius:50%; width:40px; height:40px; display:grid; place-items:center; }
+.latest-grid,.overview-days { display:grid; gap:6px; }
+.latest-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.latest-tile { min-width:0; padding:10px; overflow-wrap:anywhere; }
+.latest-tile strong { font-size:1.15rem; }
+.overview-days { grid-template-columns:repeat(7,minmax(0,1fr)); }
+.overview-days button { border:1px solid var(--line); background:var(--surface); border-radius:12px; min-height:52px; padding:2px; }
+.overview-days button[aria-pressed="true"],.shell.theme-mint .tab.active { background:var(--teal); color:white; }
+.overview-days strong { display:block; }
+.overview-reading > strong { display:block; margin-block:4px; font-size:1.5rem; }
+.modal:has(form[data-kind="reading"]) .modal-head { background:var(--surface-soft); }
